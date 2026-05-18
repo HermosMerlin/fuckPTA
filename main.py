@@ -138,7 +138,7 @@ def do_run() -> None:
         if not cfg.is_configured():
             return
     AppShell = _load_app_shell()
-    AppShell().run()
+    AppShell().run(mouse=False)
 
 
 def do_doctor() -> None:
