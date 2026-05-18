@@ -1,58 +1,167 @@
 # FuckPTA
 
-一个面向 Windows 的 PTA 辅助工具：首次通过隔离浏览器手动登录 PTA，之后复用本地加密会话；读取所选题目，调用已配置的大模型生成 C 语言答案，并可在你确认后自动填回 PTA 页面，最后再选择是否提交。
+面向 Windows 的 PTA 辅助工具。当前版本默认使用 `Textual` 构建全屏 TUI，不再依赖 `print()+input()` 的字符拼接式界面。
 
-## 功能概览
+## 当前方向
 
-- 优先复用本地加密 PTA 会话；会话失效时自动弹出隔离浏览器让你手动登录
-- 优先使用 Playwright 自带 Chromium；如果当前环境缺少 Chromium，再回退到系统 Microsoft Edge
-- 将 AI Key 和 PTA 会话加密保存到项目目录或绿色版目录下的 `.local/`
-- 缺少 AI 配置时自动进入交互式设置流程
+- 主交互是常驻式 TUI
+- 单题仍然是最小执行单位
+- 支持在题集层直接创建整套队列
+- 支持结构化任务、尝试历史、提交结果分类、失败后自动重试
+- PTA 只保存加密 session，不保存账号密码
+- `.local/` 持久化设置、任务、尝试、缓存和日志
 
-## 快速开始
+## 核心模块
 
-1. 下载源码，或下载绿色版压缩包。
-2. 在 Windows 上运行 `run.bat`。
-3. 如果本机缺少 Python 或依赖，启动脚本会自动引导安装。
-4. 首次启动时按提示填写 DeepSeek 兼容 API Key。
-5. 首次运行主流程时，会弹出隔离浏览器窗口让你手动登录 PTA；登录成功后自动保存本地加密会话。
+- `main.py`
+  主入口。保留 `setup / doctor / config / inspect-active / reset` 兼容命令，默认进入 TUI。
+- `tui.py`
+  `Textual` 界面层，负责布局、焦点、快捷键和详情面板。
+- `workflow.py`
+  任务状态机、队列推进、自动重试、失败重跑、版本 diff。
+- `ai_client.py`
+  OpenAI 兼容 AI 适配器，支持基于判题结果的修正重试。
+- `pta_client.py`
+  Playwright PTA 浏览器适配器。
+- `local_store.py`
+  `.local/` 数据持久化。
+- `app_models.py`
+  稳定任务模型：`TaskRun / TaskItem / AttemptRecord / SubmissionResult / UserPreferences / ProblemSetSummary / ProblemSummary`
+- `config.py`
+  项目内配置和路径管理。
 
-## 常用命令
+## 开发运行
 
-- `run.bat`
-  Windows 下推荐入口。
+推荐流程：
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python -m playwright install chromium
+python main.py setup
+python main.py
+```
+
+如果不想使用虚拟环境，也可以直接：
+
+```powershell
+pip install -r requirements.txt
+python -m playwright install chromium
+python main.py
+```
+
+Windows 下也可以继续使用：
+
+```powershell
+run.bat
+```
+
+## 兼容命令
+
 - `python main.py`
-  启动正常答题流程。
+  启动 `Textual` TUI
 - `python main.py setup`
-  更新 AI 配置，并可选择立即刷新 PTA 会话。
+  设置 AI 配置并可选刷新 PTA session
 - `python main.py config`
-  查看当前生效配置。
+  查看当前有效配置
 - `python main.py doctor`
-  检查 Python 依赖、浏览器可用性、AI 配置和 PTA 会话状态。
+  检查依赖、配置状态和浏览器运行时
+- `python main.py inspect-active`
+  抓取 `/problem-sets/active` 诊断信息
 - `python main.py reset`
-  删除 `.local/`，下次运行时重新进入设置。
+  删除 `.local/`
+
+## TUI 操作
+
+当前界面分为三栏：
+
+- 左侧：导航
+- 中间：列表区
+- 右侧：详情区
+
+主要快捷键：
+
+- `Tab / Shift+Tab`
+  在不同区域切换焦点
+- `↑ / ↓`
+  移动当前列表焦点
+- `Enter`
+  打开题集、创建单题任务，或进入尝试列表
+- `/`
+  聚焦搜索框
+- `R`
+  刷新题集，或继续当前队列
+- `A`
+  在题集层直接整套执行；在题目层用勾选项或整题集创建队列
+- `Space`
+  在题目列表里勾选/取消勾选
+- `S`
+  提交当前生成结果
+- `X`
+  跳过当前题
+- `F`
+  仅重跑失败题
+- `L`
+  浏览器里完成 PTA 登录后，回到 TUI 确认登录完成
+- `C`
+  查看代码
+- `P`
+  查看 Prompt
+- `J`
+  查看判题结果
+- `D`
+  查看最近两个版本的 diff
+- `U`
+  恢复最近一个任务
+- `Q`
+  退出
 
 ## 本地数据
 
+默认写入项目目录下的 `.local/`：
+
 - `.local/settings.json`
-  非敏感本地设置。
 - `.local/secrets.json`
--  使用 Windows DPAPI 加密后的 AI Key。
 - `.local/pta_session.json`
-  使用 Windows DPAPI 加密后的 PTA 登录会话（Cookie 与本地存储状态）。
+- `.local/tasks/*.json`
+- `.local/attempts/<task-id>/*.json`
+- `.local/cache/problem_sets.json`
+- `.local/logs/app.log`
 
-本工具不会保存 PTA 账号密码，也不会读写你的个人浏览器资料目录。PTA 会话仅保存在项目目录下的加密文件中。
+## 自动发布绿色版
 
-## 绿色版
+仓库已配置 GitHub Actions 自动构建 Windows 绿色版：
 
-发布流程会生成一个 Windows 绿色版压缩包：
+- 推送到 `main`
+  自动构建并更新 `main-latest` 预发布版本
+- 推送 `v*` tag
+  自动发布正式版本
 
-- `FuckPTA-windows-portable-<version>.zip`
+相关文件：
 
-解压后直接运行 `FuckPTA.exe` 即可。绿色版会把 `.local/` 放在可执行文件旁边，并优先使用打包进去的 Playwright Chromium。
+- `.github/workflows/build-portable.yml`
+- `packaging/FuckPTA.spec`
+- `packaging/build_portable.ps1`
 
-## 常见问题
+你不需要本地手工打包；GitHub Actions 会在远程安装依赖、构建并上传绿色版 zip。
 
-- 如果提示加密数据无法解密，请运行 `python main.py reset` 或 `python main.py setup`。
-- 如果当前环境缺少 Playwright Chromium，源码版仍可以在提示下安装；如果 Chromium 仍不可用，会回退到系统 Edge。
-- 如果网络较慢或受限，Windows 启动脚本默认优先使用清华 TUNA PyPI 镜像安装依赖。
+## 最低验证
+
+```powershell
+python -m py_compile main.py config.py ai_client.py pta_client.py secure_storage.py app_models.py local_store.py workflow.py tui.py pta_models.py pta_diagnostics.py
+```
+
+建议再手动验证：
+
+- `setup` 能保存 AI 配置并触发 PTA 登录
+- `R` 能刷新题集
+- 在题集层按 `A` 能直接创建整套队列
+- 单题失败后能基于判题结果自动生成下一版
+- `U` 能恢复未完成任务
+
+## 安全说明
+
+- 不要提交真实 API key 或 PTA session
+- PTA 密码不会写入本地文件
+- 机密仍然使用 Windows DPAPI 加密保存

@@ -27,6 +27,10 @@ DATA_DIR = REPO_ROOT / ".local"
 SETTINGS_PATH = DATA_DIR / "settings.json"
 SECRETS_PATH = DATA_DIR / "secrets.json"
 SESSION_PATH = DATA_DIR / "pta_session.json"
+TASKS_DIR = DATA_DIR / "tasks"
+ATTEMPTS_DIR = DATA_DIR / "attempts"
+CACHE_DIR = DATA_DIR / "cache"
+LOGS_DIR = DATA_DIR / "logs"
 
 LEGACY_ENV_PATH = REPO_ROOT / ".env"
 LEGACY_USER_DATA_DIR = REPO_ROOT / "user_data"
@@ -40,12 +44,27 @@ _DEFAULT_SETTINGS: dict[str, Any] = {
     "OPENAI_BASE_URL": "https://api.deepseek.com",
     "OPENAI_MODEL": "deepseek-v4-flash",
     "BROWSER_HEADLESS": False,
+    "BROWSER_HIDE_AFTER_LOGIN": True,
     "BROWSER_CHANNEL": "",
+    "USER_PREFERENCES": {
+        "submission_policy": "review_required",
+        "auto_retry_enabled": True,
+        "max_retries": 3,
+        "show_full_code_before_submit": True,
+        "skip_accepted": True,
+        "stop_on_first_failure": False,
+        "solver_mode": "conservative",
+        "browser_visible": True,
+    },
 }
 
 
 def _ensure_data_dir() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    TASKS_DIR.mkdir(parents=True, exist_ok=True)
+    ATTEMPTS_DIR.mkdir(parents=True, exist_ok=True)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _coerce_bool(value: Any) -> bool:
@@ -68,7 +87,13 @@ def _load_settings() -> dict[str, Any]:
 
     merged = dict(_DEFAULT_SETTINGS)
     merged.update(data)
+    merged_preferences = dict(_DEFAULT_SETTINGS["USER_PREFERENCES"])
+    raw_preferences = data.get("USER_PREFERENCES", {})
+    if isinstance(raw_preferences, dict):
+        merged_preferences.update(raw_preferences)
+    merged["USER_PREFERENCES"] = merged_preferences
     merged["BROWSER_HEADLESS"] = _coerce_bool(merged.get("BROWSER_HEADLESS", True))
+    merged["BROWSER_HIDE_AFTER_LOGIN"] = _coerce_bool(merged.get("BROWSER_HIDE_AFTER_LOGIN", True))
     merged["BROWSER_CHANNEL"] = str(merged.get("BROWSER_CHANNEL", "") or "").strip()
     return merged
 
@@ -76,7 +101,13 @@ def _load_settings() -> dict[str, Any]:
 def _save_settings(settings: dict[str, Any]) -> None:
     _ensure_data_dir()
     payload = dict(settings)
+    raw_preferences = settings.get("USER_PREFERENCES", {})
+    merged_preferences = dict(_DEFAULT_SETTINGS["USER_PREFERENCES"])
+    if isinstance(raw_preferences, dict):
+        merged_preferences.update(raw_preferences)
+    payload["USER_PREFERENCES"] = merged_preferences
     payload["BROWSER_HEADLESS"] = _coerce_bool(payload.get("BROWSER_HEADLESS", True))
+    payload["BROWSER_HIDE_AFTER_LOGIN"] = _coerce_bool(payload.get("BROWSER_HIDE_AFTER_LOGIN", True))
     payload["BROWSER_CHANNEL"] = str(payload.get("BROWSER_CHANNEL", "") or "").strip()
     SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -152,6 +183,7 @@ def _apply_runtime_overrides(
     secrets: dict[str, str],
 ) -> tuple[dict[str, Any], dict[str, str]]:
     merged_settings = dict(settings)
+    merged_settings["USER_PREFERENCES"] = dict(settings.get("USER_PREFERENCES", {}))
     merged_secrets = dict(secrets)
 
     if os.getenv("OPENAI_BASE_URL"):
@@ -160,6 +192,8 @@ def _apply_runtime_overrides(
         merged_settings["OPENAI_MODEL"] = os.environ["OPENAI_MODEL"]
     if os.getenv("BROWSER_HEADLESS"):
         merged_settings["BROWSER_HEADLESS"] = _coerce_bool(os.environ["BROWSER_HEADLESS"])
+    if os.getenv("BROWSER_HIDE_AFTER_LOGIN"):
+        merged_settings["BROWSER_HIDE_AFTER_LOGIN"] = _coerce_bool(os.environ["BROWSER_HIDE_AFTER_LOGIN"])
     if os.getenv("BROWSER_CHANNEL") is not None:
         merged_settings["BROWSER_CHANNEL"] = os.environ["BROWSER_CHANNEL"].strip()
 
@@ -170,11 +204,21 @@ def _apply_runtime_overrides(
     return merged_settings, merged_secrets
 
 
+def load_settings_snapshot() -> dict[str, Any]:
+    return _load_settings()
+
+
+def save_settings_snapshot(settings: dict[str, Any]) -> None:
+    _save_settings(settings)
+    reload_runtime_config()
+
+
 def reload_runtime_config() -> None:
     global AI_API_KEY
     global AI_BASE_URL
     global AI_MODEL
     global BROWSER_HEADLESS
+    global BROWSER_HIDE_AFTER_LOGIN
     global BROWSER_CHANNEL
 
     settings, secrets = _apply_runtime_overrides(_load_settings(), _load_secrets())
@@ -182,6 +226,7 @@ def reload_runtime_config() -> None:
     AI_BASE_URL = settings.get("OPENAI_BASE_URL", _DEFAULT_SETTINGS["OPENAI_BASE_URL"])
     AI_MODEL = settings.get("OPENAI_MODEL", _DEFAULT_SETTINGS["OPENAI_MODEL"])
     BROWSER_HEADLESS = _coerce_bool(settings.get("BROWSER_HEADLESS", True))
+    BROWSER_HIDE_AFTER_LOGIN = _coerce_bool(settings.get("BROWSER_HIDE_AFTER_LOGIN", True))
     BROWSER_CHANNEL = str(settings.get("BROWSER_CHANNEL", _DEFAULT_SETTINGS["BROWSER_CHANNEL"]) or "").strip()
 
 
@@ -196,9 +241,27 @@ def save_env(key: str, value: str | bool) -> None:
         _save_secrets(secrets)
     else:
         settings = _load_settings()
-        settings[key] = _coerce_bool(value) if key == "BROWSER_HEADLESS" else value
+        settings[key] = _coerce_bool(value) if key in {"BROWSER_HEADLESS", "BROWSER_HIDE_AFTER_LOGIN"} else value
         _save_settings(settings)
 
+    reload_runtime_config()
+
+
+def get_user_preferences() -> dict[str, Any]:
+    settings = _load_settings()
+    preferences = settings.get("USER_PREFERENCES", {})
+    if isinstance(preferences, dict):
+        return dict(preferences)
+    return dict(_DEFAULT_SETTINGS["USER_PREFERENCES"])
+
+
+def save_user_preferences(preferences: dict[str, Any]) -> None:
+    settings = _load_settings()
+    merged = dict(_DEFAULT_SETTINGS["USER_PREFERENCES"])
+    if isinstance(preferences, dict):
+        merged.update(preferences)
+    settings["USER_PREFERENCES"] = merged
+    _save_settings(settings)
     reload_runtime_config()
 
 
@@ -208,6 +271,20 @@ def is_configured() -> bool:
 
 def describe_storage() -> str:
     return str(DATA_DIR)
+
+
+def get_data_paths() -> dict[str, str]:
+    _ensure_data_dir()
+    return {
+        "data": str(DATA_DIR),
+        "settings": str(SETTINGS_PATH),
+        "secrets": str(SECRETS_PATH),
+        "session": str(SESSION_PATH),
+        "tasks": str(TASKS_DIR),
+        "attempts": str(ATTEMPTS_DIR),
+        "cache": str(CACHE_DIR),
+        "logs": str(LOGS_DIR),
+    }
 
 
 def secrets_file_exists() -> bool:

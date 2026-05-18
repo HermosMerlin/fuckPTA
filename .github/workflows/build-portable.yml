@@ -32,7 +32,7 @@ jobs:
           pip install pyinstaller
 
       - name: Syntax Check
-        run: python -m py_compile main.py config.py ai_client.py pta_client.py secure_storage.py
+        run: python -m py_compile main.py config.py ai_client.py pta_client.py secure_storage.py app_models.py local_store.py workflow.py tui.py pta_models.py pta_diagnostics.py
 
       - name: Build Portable Bundle
         shell: pwsh
@@ -57,3 +57,27 @@ jobs:
         with:
           files: release/*.zip
           generate_release_notes: true
+
+      - name: Move Main Latest Tag
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f main-latest ${{ github.sha }}
+          git push origin refs/tags/main-latest --force
+
+      - name: Publish Main Prerelease
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: main-latest
+          name: Main Latest
+          prerelease: true
+          make_latest: false
+          target_commitish: ${{ github.sha }}
+          body: |
+            Automated prerelease built from the latest `main` commit.
+            Commit: `${{ github.sha }}`
+          files: release/*.zip
+          generate_release_notes: false

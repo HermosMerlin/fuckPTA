@@ -84,6 +84,11 @@ class ProblemSetCandidate:
     score: int
     order: int
     context: str = ""
+    course_name: str = ""
+    teacher_name: str = ""
+    deadline: str = ""
+    problem_count: int | None = None
+    status: str = "unknown"
 
 
 @dataclass(slots=True)
@@ -97,6 +102,9 @@ class ProblemRow:
     label: str
     title: str
     row_index: int
+    url: str = ""
+    status_text: str = ""
+    accepted: bool = False
 
 
 @dataclass(slots=True)

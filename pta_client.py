@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from urllib.parse import urlparse
 
@@ -31,6 +32,7 @@ class PTAClient:
         self.context: BrowserContext | None = None
         self.page: Page | None = None
         self.active_plan: BrowserLaunchPlan | None = None
+        self.manual_login_plan: BrowserLaunchPlan | None = None
         self.last_auth_report: AuthAttemptReport | None = None
         self.diagnostics = DiagnosticRecorder(config.describe_storage())
 
@@ -45,7 +47,7 @@ class PTAClient:
         if self.playwright is None:
             self.playwright = sync_playwright().start()
         if self.page is None:
-            self._switch_browser(self._build_launch_plans()[0])
+            self._switch_browser(self._build_restore_plans()[0])
 
     def stop(self) -> None:
         try:
@@ -65,6 +67,7 @@ class PTAClient:
             self.context = None
             self.page = None
             self.active_plan = None
+            self.manual_login_plan = None
 
     def goto(self, url: str, wait: int = 1500) -> None:
         if not url.startswith("http"):
@@ -85,7 +88,7 @@ class PTAClient:
         if not isinstance(session_state, dict) or not session_state:
             return False
 
-        plans = self._build_launch_plans()
+        plans = self._build_restore_plans()
         for index, plan in enumerate(plans):
             self._switch_browser(plan, storage_state=session_state)
             print(f"[*] 正在恢复本地 PTA 会话...（{plan.label}）")
@@ -102,7 +105,8 @@ class PTAClient:
             self.diagnostics.write_json("auth_debug.json", report)
 
             if report.session_ok:
-                print(f"[*] 本地 PTA 会话可用。当前浏览器模式：{plan.label}")
+                mode_hint = "浏览器界面已隐藏" if plan.headless else "浏览器保持可见"
+                print(f"[*] 本地 PTA 会话可用。当前浏览器模式：{plan.label}，{mode_hint}。")
                 return True
 
             reason = report.failure_reason or "会话不可用"
@@ -145,12 +149,52 @@ class PTAClient:
             self.diagnostics.write_json("auth_debug.json", report)
 
             if report.session_ok:
-                config.save_pta_session(self.context.storage_state())
+                session_state = self.context.storage_state()
+                config.save_pta_session(session_state)
                 print("[*] 已保存加密 PTA 会话，后续运行会优先复用。")
+                self._attempt_background_handoff(session_state, plan)
                 return True
 
             print(f"[!] 当前仍未获得有效登录态：{report.failure_reason or '未知原因'}")
             print("[*] 请在浏览器中继续完成登录后，再回到终端按回车重试。")
+
+    def begin_manual_login(self) -> None:
+        plan = BrowserLaunchPlan(
+            name="manual-login",
+            channel=(config.BROWSER_CHANNEL or "").strip(),
+            headless=False,
+            reason="manual login",
+        )
+        self.manual_login_plan = plan
+        self._open_manual_login_browser(plan)
+
+    def complete_manual_login(self) -> bool:
+        plan = self.manual_login_plan
+        if plan is None:
+            self.begin_manual_login()
+            plan = self.manual_login_plan
+
+        if not self._has_live_page():
+            self._open_manual_login_browser(plan)
+            return False
+
+        try:
+            report = self._evaluate_session(plan, "")
+        except Exception:
+            self._open_manual_login_browser(plan)
+            return False
+
+        self.last_auth_report = report
+        self.diagnostics.write_json("auth_debug.json", report)
+
+        if not report.session_ok:
+            return False
+
+        session_state = self.context.storage_state()
+        config.save_pta_session(session_state)
+        self._attempt_background_handoff(session_state, plan)
+        self.manual_login_plan = None
+        return True
 
     def list_problem_sets(self) -> list[ProblemSetCandidate]:
         source_urls = [
@@ -255,6 +299,24 @@ class PTAClient:
         self.goto(f"{config.PTA_BASE_URL}/problem-sets/{set_id}", wait=1500)
         print(f"[*] 已进入题集：{set_id}")
 
+    def current_browser_mode(self) -> str:
+        return self.active_plan.label if self.active_plan else "disconnected"
+
+    def has_authenticated_session(self) -> bool:
+        return bool(self.last_auth_report and self.last_auth_report.session_ok)
+
+    def open_problem_url(self, url: str) -> None:
+        self.goto(url, wait=1200)
+        try:
+            self.page.wait_for_selector(".render-markdown, .markdown-body, article, .problem-desc", timeout=5000)
+        except Exception:
+            self.page.wait_for_timeout(1200)
+
+    def list_problems_for_set(self, set_id: str) -> list[ProblemRow]:
+        self.enter_problem_set(set_id)
+        self.goto_preferred_problem_type()
+        return self.list_problems_in_table()
+
     def list_problem_types(self) -> list[ProblemTypeOption]:
         problem_types: list[ProblemTypeOption] = []
         for tab in self.page.query_selector_all('a[href*="/exam/problems/type/"]'):
@@ -270,6 +332,17 @@ class PTAClient:
         if not type_url.startswith("http"):
             type_url = config.PTA_BASE_URL + type_url
         self.goto(type_url, wait=1000)
+
+    def goto_preferred_problem_type(self) -> None:
+        problem_types = self.list_problem_types()
+        valid_types = [
+            item
+            for item in problem_types
+            if any(keyword in item.name for keyword in ["函数", "编程", "Programming", "Function"])
+        ]
+        target = valid_types[0] if valid_types else (problem_types[0] if problem_types else None)
+        if target:
+            self.goto_problem_type(target.url)
 
     def list_problems_in_table(self) -> list[ProblemRow]:
         try:
@@ -287,11 +360,27 @@ class PTAClient:
             if len(cells) < 4:
                 continue
 
+            row_text = row.inner_text().strip()
             label = cells[1].inner_text().strip()
             title_link = cells[2].query_selector("a")
             title = title_link.inner_text().strip() if title_link else cells[2].inner_text().strip()
+            problem_url = self._normalize_site_url((title_link.get_attribute("href") or "").strip()) if title_link else ""
+            status_text = " | ".join(
+                cell.inner_text().strip().replace("\n", " ")
+                for cell in cells
+                if cell.inner_text().strip()
+            )
             if label and title and ("-" in label or len(title) > 1):
-                problems.append(ProblemRow(label=label, title=title, row_index=row_index))
+                problems.append(
+                    ProblemRow(
+                        label=label,
+                        title=title,
+                        row_index=row_index,
+                        url=problem_url,
+                        status_text=status_text[:240] or row_text[:240],
+                        accepted=self._text_looks_accepted(row_text),
+                    )
+                )
 
         return problems
 
@@ -399,35 +488,71 @@ class PTAClient:
 
     def get_submit_result(self) -> str:
         time.sleep(1)
-        for selector in ['[class*="result"]', '[class*="judge"]', ".ant-message"]:
-            element = self.page.query_selector(selector)
-            if element:
-                return element.inner_text().strip()
+        for _ in range(5):
+            for selector in [
+                '[class*="result"]',
+                '[class*="judge"]',
+                ".ant-message",
+                '[class*="submission"]',
+                '[class*="status"]',
+            ]:
+                element = self.page.query_selector(selector)
+                if not element:
+                    continue
+                text = element.inner_text().strip()
+                if text:
+                    return text
+            time.sleep(1)
         return ""
 
     def inspect_identity(self, url: str, wait: int = 1500) -> PageIdentity:
         self.goto(url, wait=wait)
         return self._capture_identity(target_url=url)
 
-    def _build_launch_plans(self) -> list[BrowserLaunchPlan]:
+    def _build_restore_plans(self) -> list[BrowserLaunchPlan]:
         configured_channel = (config.BROWSER_CHANNEL or "").strip()
-        configured_headless = bool(config.BROWSER_HEADLESS)
+        prefer_hidden_runtime = self._prefer_hidden_runtime()
         candidates = [
-            BrowserLaunchPlan("preferred", configured_channel, configured_headless, "当前配置"),
+            BrowserLaunchPlan("preferred-hidden", configured_channel, prefer_hidden_runtime, "登录后隐藏浏览器"),
+            BrowserLaunchPlan("chromium-hidden", "", prefer_hidden_runtime, "隐藏浏览器兼容回退"),
             BrowserLaunchPlan("preferred-headed", configured_channel, False, "界面兼容回退"),
             BrowserLaunchPlan("chromium-headed", "", False, "Chromium 兼容回退"),
             BrowserLaunchPlan("msedge-headed", "msedge", False, "Edge 兼容回退"),
-            BrowserLaunchPlan("chromium-headless", "", True, "Chromium 无头回退"),
         ]
         plans: list[BrowserLaunchPlan] = []
         seen: set[tuple[str, bool]] = set()
         for candidate in candidates:
+            if candidate.headless and not prefer_hidden_runtime:
+                continue
             key = (candidate.channel or "chromium", candidate.headless)
             if key in seen:
                 continue
             seen.add(key)
             plans.append(candidate)
         return plans
+
+    def _build_hidden_handoff_plans(self, current_channel: str) -> list[BrowserLaunchPlan]:
+        if not self._prefer_hidden_runtime():
+            return []
+
+        candidates = [
+            BrowserLaunchPlan("post-login-hidden", current_channel, True, "登录后隐藏浏览器"),
+            BrowserLaunchPlan("post-login-chromium-hidden", "", True, "Chromium 隐藏兼容回退"),
+            BrowserLaunchPlan("post-login-msedge-hidden", "msedge", True, "Edge 隐藏兼容回退"),
+        ]
+        plans: list[BrowserLaunchPlan] = []
+        seen: set[str] = set()
+        for candidate in candidates:
+            key = candidate.channel or "chromium"
+            if key in seen:
+                continue
+            seen.add(key)
+            plans.append(candidate)
+        return plans
+
+    @staticmethod
+    def _prefer_hidden_runtime() -> bool:
+        return bool(config.BROWSER_HEADLESS or config.BROWSER_HIDE_AFTER_LOGIN)
 
     def _switch_browser(self, plan: BrowserLaunchPlan, storage_state: dict | None = None) -> None:
         if self.playwright is None:
@@ -473,6 +598,29 @@ class PTAClient:
             return not self.page.is_closed()
         except Exception:
             return False
+
+    def _attempt_background_handoff(self, session_state: dict, visible_plan: BrowserLaunchPlan) -> bool:
+        hidden_plans = self._build_hidden_handoff_plans(visible_plan.channel)
+        if not hidden_plans:
+            return False
+
+        for plan in hidden_plans:
+            try:
+                self._switch_browser(plan, storage_state=session_state)
+                report = self._evaluate_session(plan, "")
+            except Exception as exc:
+                print(f"[!] 隐藏浏览器接管失败：{exc}")
+                continue
+
+            self.last_auth_report = report
+            self.diagnostics.write_json("auth_debug.json", report)
+            if report.session_ok:
+                print(f"[*] 登录后已切换到隐藏浏览器继续执行：{plan.label}")
+                return True
+
+        print("[*] 隐藏浏览器尝试未通过校验，已回退到有界面模式继续执行。")
+        self._switch_browser(visible_plan, storage_state=session_state)
+        return False
 
     def _evaluate_session(self, plan: BrowserLaunchPlan, login_error: str) -> AuthAttemptReport:
         report = AuthAttemptReport(
@@ -603,6 +751,7 @@ class PTAClient:
 
         context_text = self._read_candidate_context(item)
         score = self._score_problem_set_candidate(name, href, source_url, origin, context_text)
+        metadata = self._derive_problem_set_metadata(name, context_text, source_url)
         return ProblemSetCandidate(
             id=problem_set_id,
             name=name,
@@ -612,6 +761,11 @@ class PTAClient:
             score=score,
             order=order,
             context=context_text[:160],
+            course_name=metadata["course_name"],
+            teacher_name=metadata["teacher_name"],
+            deadline=metadata["deadline"],
+            problem_count=metadata["problem_count"],
+            status=metadata["status"],
         )
 
     def _read_candidate_context(self, item: ElementHandle) -> str:
@@ -664,6 +818,49 @@ class PTAClient:
         if any(keyword in haystack for keyword in negative_keywords):
             score -= 20
         return score
+
+    def _derive_problem_set_metadata(
+        self,
+        name: str,
+        context_text: str,
+        source_url: str,
+    ) -> dict[str, str | int | None]:
+        compact = " ".join((context_text or "").split())
+        deadline_match = re.search(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2})?)", compact)
+        problem_count_match = re.search(r"(\d+)\s*(?:题|道题|problems?)", compact, re.IGNORECASE)
+        status = "active" if "/problem-sets/active" in source_url else "history"
+        if any(keyword in compact.lower() for keyword in ["截止", "due", "deadline"]):
+            status = "due"
+        course_name = ""
+        teacher_name = ""
+        parts = [part.strip() for part in re.split(r"[|/>\-]+", compact) if part.strip()]
+        if parts:
+            course_name = parts[0][:80]
+        if len(parts) > 1:
+            teacher_name = parts[1][:80]
+        if not course_name:
+            course_name = name[:80]
+        return {
+            "course_name": course_name,
+            "teacher_name": teacher_name,
+            "deadline": deadline_match.group(1) if deadline_match else "",
+            "problem_count": int(problem_count_match.group(1)) if problem_count_match else None,
+            "status": status,
+        }
+
+    @staticmethod
+    def _text_looks_accepted(text: str) -> bool:
+        lower = text.lower()
+        return any(
+            keyword in lower
+            for keyword in [
+                "accepted",
+                "通过",
+                "正确",
+                "满分",
+                "100",
+            ]
+        )
 
     def _collect_all_links(self) -> list[dict[str, str]]:
         links: list[dict[str, str]] = []
