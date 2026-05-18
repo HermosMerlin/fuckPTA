@@ -1,0 +1,26 @@
+.env
+.local/
+.build-venv/
+.venv/
+build/
+dist/
+release/
+user_data/
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+
+# Python tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editor / OS cruft
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Agent-only / local workflow docs
+AGENTS.md

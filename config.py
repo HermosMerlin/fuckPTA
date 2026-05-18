@@ -1,0 +1,283 @@
+"""项目内本地安全配置管理。"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+from dotenv import dotenv_values
+
+import secure_storage
+
+
+PTA_BASE_URL = "https://pintia.cn"
+
+
+def _detect_app_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+REPO_ROOT = _detect_app_root()
+DATA_DIR = REPO_ROOT / ".local"
+SETTINGS_PATH = DATA_DIR / "settings.json"
+SECRETS_PATH = DATA_DIR / "secrets.json"
+SESSION_PATH = DATA_DIR / "pta_session.json"
+
+LEGACY_ENV_PATH = REPO_ROOT / ".env"
+LEGACY_USER_DATA_DIR = REPO_ROOT / "user_data"
+LEGACY_STATE_PATH = LEGACY_USER_DATA_DIR / "state.json"
+
+USER_DATA_DIR = str(DATA_DIR)
+
+_SECRET_KEYS = {"OPENAI_API_KEY"}
+_LEGACY_PTA_SECRET_KEYS = {"PTA_USERNAME", "PTA_PASSWORD"}
+_DEFAULT_SETTINGS: dict[str, Any] = {
+    "OPENAI_BASE_URL": "https://api.deepseek.com",
+    "OPENAI_MODEL": "deepseek-v4-flash",
+    "BROWSER_HEADLESS": False,
+    "BROWSER_CHANNEL": "",
+}
+
+
+def _ensure_data_dir() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() not in {"0", "false", "no", "off", ""}
+    return bool(value)
+
+
+def _load_settings() -> dict[str, Any]:
+    _ensure_data_dir()
+    if not SETTINGS_PATH.exists():
+        return dict(_DEFAULT_SETTINGS)
+
+    try:
+        data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return dict(_DEFAULT_SETTINGS)
+
+    merged = dict(_DEFAULT_SETTINGS)
+    merged.update(data)
+    merged["BROWSER_HEADLESS"] = _coerce_bool(merged.get("BROWSER_HEADLESS", True))
+    merged["BROWSER_CHANNEL"] = str(merged.get("BROWSER_CHANNEL", "") or "").strip()
+    return merged
+
+
+def _save_settings(settings: dict[str, Any]) -> None:
+    _ensure_data_dir()
+    payload = dict(settings)
+    payload["BROWSER_HEADLESS"] = _coerce_bool(payload.get("BROWSER_HEADLESS", True))
+    payload["BROWSER_CHANNEL"] = str(payload.get("BROWSER_CHANNEL", "") or "").strip()
+    SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_secrets() -> dict[str, str]:
+    _ensure_data_dir()
+    if not secure_storage.is_supported():
+        raise RuntimeError("本项目使用 Windows DPAPI 保存本地加密凭据，因此当前仅支持 Windows。")
+
+    try:
+        data = secure_storage.load_encrypted_json(SECRETS_PATH, {})
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return {}
+
+    return {str(k): str(v) for k, v in data.items() if v}
+
+
+def _save_secrets(secrets: dict[str, str]) -> None:
+    _ensure_data_dir()
+    filtered = {str(k): str(v) for k, v in secrets.items() if v}
+    secure_storage.save_encrypted_json(SECRETS_PATH, filtered)
+
+
+def _cleanup_legacy_artifacts() -> None:
+    if LEGACY_ENV_PATH.exists():
+        LEGACY_ENV_PATH.unlink()
+
+    if LEGACY_STATE_PATH.exists():
+        LEGACY_STATE_PATH.unlink()
+
+    if LEGACY_USER_DATA_DIR.exists() and not any(LEGACY_USER_DATA_DIR.iterdir()):
+        LEGACY_USER_DATA_DIR.rmdir()
+
+
+def _migrate_legacy_repo_data() -> None:
+    needs_cleanup = False
+
+    if LEGACY_ENV_PATH.exists():
+        legacy_values = {
+            key: value.strip()
+            for key, value in dotenv_values(LEGACY_ENV_PATH).items()
+            if isinstance(value, str) and value.strip()
+        }
+        if legacy_values:
+            secrets = _load_secrets()
+            settings = _load_settings()
+
+            for key in _SECRET_KEYS:
+                value = legacy_values.get(key, "")
+                if value and value != "sk-your-deepseek-key-here":
+                    secrets[key] = value
+
+            for key in _DEFAULT_SETTINGS:
+                value = legacy_values.get(key)
+                if value:
+                    settings[key] = _coerce_bool(value) if key == "BROWSER_HEADLESS" else value
+
+            _save_secrets(secrets)
+            _save_settings(settings)
+            needs_cleanup = True
+
+    if LEGACY_STATE_PATH.exists():
+        needs_cleanup = True
+
+    if needs_cleanup:
+        _cleanup_legacy_artifacts()
+
+
+def _apply_runtime_overrides(
+    settings: dict[str, Any],
+    secrets: dict[str, str],
+) -> tuple[dict[str, Any], dict[str, str]]:
+    merged_settings = dict(settings)
+    merged_secrets = dict(secrets)
+
+    if os.getenv("OPENAI_BASE_URL"):
+        merged_settings["OPENAI_BASE_URL"] = os.environ["OPENAI_BASE_URL"]
+    if os.getenv("OPENAI_MODEL"):
+        merged_settings["OPENAI_MODEL"] = os.environ["OPENAI_MODEL"]
+    if os.getenv("BROWSER_HEADLESS"):
+        merged_settings["BROWSER_HEADLESS"] = _coerce_bool(os.environ["BROWSER_HEADLESS"])
+    if os.getenv("BROWSER_CHANNEL") is not None:
+        merged_settings["BROWSER_CHANNEL"] = os.environ["BROWSER_CHANNEL"].strip()
+
+    for key in _SECRET_KEYS:
+        if os.getenv(key):
+            merged_secrets[key] = os.environ[key]
+
+    return merged_settings, merged_secrets
+
+
+def reload_runtime_config() -> None:
+    global AI_API_KEY
+    global AI_BASE_URL
+    global AI_MODEL
+    global BROWSER_HEADLESS
+    global BROWSER_CHANNEL
+
+    settings, secrets = _apply_runtime_overrides(_load_settings(), _load_secrets())
+    AI_API_KEY = secrets.get("OPENAI_API_KEY", "")
+    AI_BASE_URL = settings.get("OPENAI_BASE_URL", _DEFAULT_SETTINGS["OPENAI_BASE_URL"])
+    AI_MODEL = settings.get("OPENAI_MODEL", _DEFAULT_SETTINGS["OPENAI_MODEL"])
+    BROWSER_HEADLESS = _coerce_bool(settings.get("BROWSER_HEADLESS", True))
+    BROWSER_CHANNEL = str(settings.get("BROWSER_CHANNEL", _DEFAULT_SETTINGS["BROWSER_CHANNEL"]) or "").strip()
+
+
+def save_env(key: str, value: str | bool) -> None:
+    if key in _SECRET_KEYS:
+        secrets = _load_secrets()
+        text = str(value).strip()
+        if text:
+            secrets[key] = text
+        else:
+            secrets.pop(key, None)
+        _save_secrets(secrets)
+    else:
+        settings = _load_settings()
+        settings[key] = _coerce_bool(value) if key == "BROWSER_HEADLESS" else value
+        _save_settings(settings)
+
+    reload_runtime_config()
+
+
+def is_configured() -> bool:
+    return bool(AI_API_KEY)
+
+
+def describe_storage() -> str:
+    return str(DATA_DIR)
+
+
+def secrets_file_exists() -> bool:
+    return SECRETS_PATH.exists()
+
+
+def secrets_status() -> str:
+    if not SECRETS_PATH.exists():
+        return "missing"
+
+    try:
+        payload = secure_storage.load_encrypted_json(SECRETS_PATH, {})
+    except Exception:
+        return "unreadable"
+
+    if isinstance(payload, dict) and payload:
+        return "readable"
+    return "empty"
+
+
+def purge_legacy_pta_credentials() -> None:
+    secrets = _load_secrets()
+    changed = False
+    for key in _LEGACY_PTA_SECRET_KEYS:
+        if key in secrets:
+            secrets.pop(key, None)
+            changed = True
+    if changed:
+        _save_secrets(secrets)
+        reload_runtime_config()
+
+
+def load_pta_session(default: Any = None) -> Any:
+    _ensure_data_dir()
+    if not secure_storage.is_supported():
+        raise RuntimeError("本项目使用 Windows DPAPI 保存本地加密会话，因此当前仅支持 Windows。")
+
+    try:
+        return secure_storage.load_encrypted_json(SESSION_PATH, default)
+    except FileNotFoundError:
+        return default
+
+
+def save_pta_session(session_payload: Any) -> None:
+    _ensure_data_dir()
+    secure_storage.save_encrypted_json(SESSION_PATH, session_payload)
+
+
+def clear_pta_session() -> None:
+    if SESSION_PATH.exists():
+        SESSION_PATH.unlink()
+
+
+def session_file_exists() -> bool:
+    return SESSION_PATH.exists()
+
+
+def session_status() -> str:
+    if not SESSION_PATH.exists():
+        return "missing"
+
+    try:
+        payload = secure_storage.load_encrypted_json(SESSION_PATH, {})
+    except Exception:
+        return "unreadable"
+
+    if isinstance(payload, dict) and payload:
+        return "readable"
+    return "empty"
+
+
+_migrate_legacy_repo_data()
+reload_runtime_config()

@@ -1,0 +1,59 @@
+name: Build Portable
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-portable:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          architecture: "x64"
+
+      - name: Install Build Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Syntax Check
+        run: python -m py_compile main.py config.py ai_client.py pta_client.py secure_storage.py
+
+      - name: Build Portable Bundle
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $version = "${{ github.ref_name }}"
+          } else {
+            $version = "${{ github.sha }}".Substring(0, 7)
+          }
+          .\packaging\build_portable.ps1 -PythonExe python -Version $version
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FuckPTA-windows-portable
+          path: release/*.zip
+          if-no-files-found: error
+
+      - name: Publish Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.zip
+          generate_release_notes: true
