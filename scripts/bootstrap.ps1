@@ -4,7 +4,8 @@
 )
 
 $ErrorActionPreference = "Stop"
-Set-Location -LiteralPath $PSScriptRoot
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $ProjectRoot
 $env:PYTHONIOENCODING = "utf-8"
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new()
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
@@ -96,7 +97,7 @@ raise SystemExit(0 if is_free_threaded else 1)
 }
 
 function Get-ProjectVenvPythonInfo {
-    $venvPython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+    $venvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
     if (Test-Path $venvPython) {
         return (New-PythonInfo -Exe $venvPython -Label ".venv")
     }
@@ -202,7 +203,7 @@ function Ensure-LocalVenv {
         [switch]$ForceRecreate
     )
 
-    $venvRoot = Join-Path $PSScriptRoot ".venv"
+    $venvRoot = Join-Path $ProjectRoot ".venv"
     $venvPython = Join-Path $venvRoot "Scripts\python.exe"
     if ($ForceRecreate -and (Test-Path $venvRoot)) {
         Remove-Item -LiteralPath $venvRoot -Recurse -Force
@@ -231,7 +232,7 @@ function Test-Requirements {
 import importlib
 import json
 
-modules = ["dotenv", "openai", "playwright"]
+modules = ["dotenv", "openai", "playwright", "textual"]
 missing = []
 for name in modules:
     try:
@@ -255,7 +256,7 @@ function Get-MissingModules {
 import importlib
 import json
 
-modules = ["dotenv", "openai", "playwright"]
+modules = ["dotenv", "openai", "playwright", "textual"]
 missing = []
 for name in modules:
     try:
@@ -421,52 +422,29 @@ try {
         $venvCompatible = $true
     }
 
-    $systemRequirementsReady = Test-Requirements -PythonInfo $systemPythonInfo
-    $systemBrowserMode = $null
-    if ($systemRequirementsReady) {
-        $systemBrowserMode = Get-BrowserMode -PythonInfo $systemPythonInfo
-    }
-
-    $venvRequirementsReady = $false
-    $venvBrowserMode = $null
-    if ($venvCompatible) {
-        $venvRequirementsReady = Test-Requirements -PythonInfo $venvPythonInfo
-        if ($venvRequirementsReady) {
-            $venvBrowserMode = Get-BrowserMode -PythonInfo $venvPythonInfo
+    if ($venvPythonInfo -and -not $venvCompatible) {
+        Write-Host "[!] 当前项目的 .venv 是用 free-threaded Python 创建的。" -ForegroundColor Yellow
+        Write-Host "[!] 本机上的部分依赖（包括 OpenAI 相关依赖）在该环境中可能无法正常工作。" -ForegroundColor Yellow
+        if (-not (Read-YesNo "现在用标准版 Python 重建 .venv 吗？")) {
+            throw "已取消重建不兼容的 .venv。"
         }
-    }
-
-    if ($systemRequirementsReady -and $systemBrowserMode) {
-        $pythonInfo = $systemPythonInfo
-        $browserMode = $systemBrowserMode
-        Write-Host "[*] 正在复用现有 Python 环境：$($pythonInfo.Label)" -ForegroundColor Cyan
-    } elseif ($venvRequirementsReady -and $venvBrowserMode) {
+        $pythonInfo = Ensure-LocalVenv -PythonInfo $systemPythonInfo -ForceRecreate
+        Write-Host "[*] 已重建项目本地环境：$($pythonInfo.Label)" -ForegroundColor Cyan
+    } elseif ($venvCompatible) {
         $pythonInfo = $venvPythonInfo
-        $browserMode = $venvBrowserMode
-        Write-Host "[*] 正在使用现成的项目环境：$($pythonInfo.Label)" -ForegroundColor Cyan
+        Write-Host "[*] 正在使用项目本地环境：$($pythonInfo.Label)" -ForegroundColor Cyan
     } else {
-        if ($venvPythonInfo -and -not $venvCompatible) {
-            Write-Host "[!] 当前项目的 .venv 是用 free-threaded Python 创建的。" -ForegroundColor Yellow
-            Write-Host "[!] 本机上的部分依赖（包括 OpenAI 相关依赖）在该环境中可能无法正常工作。" -ForegroundColor Yellow
-            if (-not (Read-YesNo "现在用标准版 Python 重建 .venv 吗？")) {
-                throw "已取消重建不兼容的 .venv。"
-            }
-            $pythonInfo = Ensure-LocalVenv -PythonInfo $systemPythonInfo -ForceRecreate
-        } else {
-            Write-Host "[!] 当前没有可直接运行本项目的完整 Python 环境。" -ForegroundColor Yellow
-            if (-not (Read-YesNo "现在创建或修复项目本地 .venv，并继续完成安装吗？")) {
-                throw "已取消项目环境安装。"
-            }
-            $pythonInfo = Ensure-LocalVenv -PythonInfo $systemPythonInfo
+        Write-Host "[!] 当前项目还没有可用的 .venv。" -ForegroundColor Yellow
+        if (-not (Read-YesNo "现在创建项目本地 .venv，并继续完成安装吗？")) {
+            throw "已取消项目环境安装。"
         }
-
-        Write-Host "[*] 正在使用 Python：$($pythonInfo.Label)" -ForegroundColor Cyan
-        $pythonInfo = Ensure-Requirements -PythonInfo $pythonInfo
-        $browserMode = Ensure-PlaywrightBrowser -PythonInfo $pythonInfo
+        $pythonInfo = Ensure-LocalVenv -PythonInfo $systemPythonInfo
+        Write-Host "[*] 已创建项目本地环境：$($pythonInfo.Label)" -ForegroundColor Cyan
     }
 
+    $pythonInfo = Ensure-Requirements -PythonInfo $pythonInfo
+    $browserMode = Get-BrowserMode -PythonInfo $pythonInfo
     if (-not $browserMode) {
-        Write-Host "[*] 正在使用 Python：$($pythonInfo.Label)" -ForegroundColor Cyan
         $browserMode = Ensure-PlaywrightBrowser -PythonInfo $pythonInfo
     }
 
