@@ -55,60 +55,22 @@ def _bool_label(value: bool) -> str:
 
 def do_setup() -> None:
     cfg = _load_config()
-    PTAClient = _load_pta_client_class()
+    AppShell = _load_app_shell()
 
     print("\n" + "=" * 64)
     print("FuckPTA setup")
     print("=" * 64)
     print(f"Storage: {cfg.describe_storage()}")
-    print("Secrets are stored with Windows DPAPI.")
-    print("PTA account passwords are not stored. Only an encrypted session is kept.")
-
-    if cfg.AI_API_KEY:
-        print(f"Current API key: ***{cfg.AI_API_KEY[-4:]}")
-        keep = input("Keep current API key? [Y/n] ").strip().lower()
-        if keep in {"n", "no"}:
-            cfg.save_env("OPENAI_API_KEY", input("New API key: ").strip())
-    else:
-        cfg.save_env("OPENAI_API_KEY", input("API key: ").strip())
-
-    base_url = input(f"Base URL [{cfg.AI_BASE_URL}]: ").strip()
-    if base_url:
-        cfg.save_env("OPENAI_BASE_URL", base_url)
-
-    model = input(f"Model [{cfg.AI_MODEL}]: ").strip()
-    if model:
-        cfg.save_env("OPENAI_MODEL", model)
-
-    browser_pref = input(
-        f"Keep browser visible after login? [{'Y' if not cfg.BROWSER_HIDE_AFTER_LOGIN else 'n'}]: "
-    ).strip().lower()
-    keep_visible = browser_pref in {"y", "yes"} if browser_pref else not cfg.BROWSER_HIDE_AFTER_LOGIN
-    cfg.save_env("BROWSER_HIDE_AFTER_LOGIN", not keep_visible)
-
-    if not cfg.is_configured():
-        print("[!] Setup is incomplete. An API key is required.")
-        return
-
-    login_now = input("Open PTA login now and save the session? [Y/n] ").strip().lower()
-    if login_now in {"n", "no"}:
-        print("[*] AI settings were saved. PTA login will be requested when needed.")
-        return
-
-    print("[*] Opening an isolated browser for manual PTA login...")
-    try:
-        with PTAClient() as client:
-            if client.ensure_authenticated_session(force_manual_login=True):
-                print("[OK] PTA session saved.")
-            else:
-                print("[FAIL] PTA session was not captured.")
-    except Exception as exc:
-        print(f"[FAIL] Setup failed: {exc}")
+    print("[*] Setup now runs through the TUI onboarding flow.")
+    AppShell().run(mouse=False)
 
 
 def do_config() -> None:
     cfg = _load_config()
+    from app_models import UserPreferences
+
     preferences = cfg.get_user_preferences()
+    normalized = UserPreferences.from_dict(preferences)
     paths = cfg.get_data_paths()
 
     print("\nCurrent configuration")
@@ -121,9 +83,11 @@ def do_config() -> None:
     print(f"  headless: {_bool_label(cfg.BROWSER_HEADLESS)}")
     print(f"  hide after login: {_bool_label(cfg.BROWSER_HIDE_AFTER_LOGIN)}")
     print(f"  browser channel: {cfg.BROWSER_CHANNEL or 'chromium auto'}")
-    print(f"  submission policy: {preferences.get('submission_policy', 'review_required')}")
-    print(f"  auto retry: {preferences.get('auto_retry_enabled', True)} / max {preferences.get('max_retries', 3)}")
-    print(f"  solver mode: {preferences.get('solver_mode', 'conservative')}")
+    print(f"  submission policy: {normalized.submission_policy}")
+    print(f"  retry profile: {normalized.retry_profile} (max {normalized.max_retries})")
+    print(f"  solver mode: {normalized.solver_mode}")
+    print(f"  solver profile: {normalized.solver_profile}")
+    print(f"  queue concurrency: {normalized.queue_concurrency}")
     print(f"  tasks dir: {paths['tasks']}")
     print(f"  attempts dir: {paths['attempts']}")
     print(f"  logs dir: {paths['logs']}")

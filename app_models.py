@@ -41,9 +41,20 @@ SUBMISSION_POLICIES = {
     "auto_submit",
 }
 
+RETRY_PROFILES = {
+    "off",
+    "retry_3",
+    "retry_10",
+}
+
 SOLVER_MODES = {
     "conservative",
     "aggressive",
+}
+
+SOLVER_PROFILES = {
+    "focused",
+    "balanced",
 }
 
 
@@ -68,13 +79,31 @@ def dataclass_to_dict(value: Any) -> Any:
 @dataclass(slots=True)
 class UserPreferences:
     submission_policy: str = "review_required"
-    auto_retry_enabled: bool = True
-    max_retries: int = 3
-    show_full_code_before_submit: bool = True
+    retry_profile: str = "retry_3"
     skip_accepted: bool = True
-    stop_on_first_failure: bool = False
     solver_mode: str = "conservative"
-    browser_visible: bool = True
+    solver_profile: str = "focused"
+    queue_concurrency: int = 1
+
+    @property
+    def auto_retry_enabled(self) -> bool:
+        return self.retry_profile != "off"
+
+    @property
+    def max_retries(self) -> int:
+        if self.retry_profile == "retry_10":
+            return 10
+        if self.retry_profile == "retry_3":
+            return 3
+        return 0
+
+    @staticmethod
+    def retry_profile_from_legacy(auto_retry_enabled: bool, max_retries: int) -> str:
+        if not auto_retry_enabled or max_retries <= 0:
+            return "off"
+        if max_retries >= 10:
+            return "retry_10"
+        return "retry_3"
 
     def normalized(self) -> "UserPreferences":
         submission_policy = (
@@ -82,31 +111,35 @@ class UserPreferences:
             if self.submission_policy in SUBMISSION_POLICIES
             else "review_required"
         )
+        retry_profile = self.retry_profile if self.retry_profile in RETRY_PROFILES else "retry_3"
         solver_mode = self.solver_mode if self.solver_mode in SOLVER_MODES else "conservative"
+        solver_profile = self.solver_profile if self.solver_profile in SOLVER_PROFILES else "focused"
         return UserPreferences(
             submission_policy=submission_policy,
-            auto_retry_enabled=bool(self.auto_retry_enabled),
-            max_retries=max(0, int(self.max_retries)),
-            show_full_code_before_submit=bool(self.show_full_code_before_submit),
-            skip_accepted=bool(self.skip_accepted),
-            stop_on_first_failure=bool(self.stop_on_first_failure),
+            retry_profile=retry_profile,
+            skip_accepted=True,
             solver_mode=solver_mode,
-            browser_visible=bool(self.browser_visible),
+            solver_profile=solver_profile,
+            queue_concurrency=max(1, int(self.queue_concurrency or 1)),
         )
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any] | None) -> "UserPreferences":
         if not isinstance(payload, dict):
             return cls()
+        retry_profile = payload.get("retry_profile")
+        if retry_profile not in RETRY_PROFILES:
+            retry_profile = cls.retry_profile_from_legacy(
+                bool(payload.get("auto_retry_enabled", True)),
+                int(payload.get("max_retries", 3) or 0),
+            )
         return cls(
             submission_policy=str(payload.get("submission_policy", "review_required") or "review_required"),
-            auto_retry_enabled=bool(payload.get("auto_retry_enabled", True)),
-            max_retries=int(payload.get("max_retries", 3) or 0),
-            show_full_code_before_submit=bool(payload.get("show_full_code_before_submit", True)),
+            retry_profile=str(retry_profile or "retry_3"),
             skip_accepted=bool(payload.get("skip_accepted", True)),
-            stop_on_first_failure=bool(payload.get("stop_on_first_failure", False)),
             solver_mode=str(payload.get("solver_mode", "conservative") or "conservative"),
-            browser_visible=bool(payload.get("browser_visible", True)),
+            solver_profile=str(payload.get("solver_profile", "focused") or "focused"),
+            queue_concurrency=int(payload.get("queue_concurrency", 1) or 1),
         ).normalized()
 
 
@@ -153,6 +186,7 @@ class ProblemSummary:
     accepted: bool = False
     source_type: str = ""
     content_snapshot: str = ""
+    raw_content_snapshot: str = ""
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "ProblemSummary":
@@ -167,6 +201,7 @@ class ProblemSummary:
             accepted=bool(payload.get("accepted", False)),
             source_type=str(payload.get("source_type", "")),
             content_snapshot=str(payload.get("content_snapshot", "")),
+            raw_content_snapshot=str(payload.get("raw_content_snapshot", "")),
         )
 
 

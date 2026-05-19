@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from difflib import unified_diff
-from typing import Iterable
+from typing import Any, Iterable
 
-from ai_client import AISolver, SolveRequest, summarize_history
 from app_models import (
     AttemptRecord,
     ProblemSetSummary,
@@ -16,6 +15,8 @@ from app_models import (
     TaskRun,
     UserPreferences,
 )
+from domain.ai_models import SolverRequest
+from infra.solver_service import SolverService
 from local_store import LocalStore
 from pta_models import ProblemRow, ProblemSetCandidate
 
@@ -41,7 +42,7 @@ def classify_submission_result(text: str) -> SubmissionResult:
     raw_text = (text or "").strip()
     normalized = raw_text.lower()
     kind = "unknown"
-    summary = raw_text or "No judge result captured."
+    summary = raw_text or "未捕获到判题结果。"
 
     keyword_groups = [
         ("accepted", ["accepted", "通过", "正确", "满分"]),
@@ -58,7 +59,7 @@ def classify_submission_result(text: str) -> SubmissionResult:
 
     accepted = kind == "accepted"
     if not raw_text:
-        summary = "Submission sent, but no result text was captured."
+        summary = "提交已发送，但未捕获到判题结果文本。"
 
     return SubmissionResult(
         kind=kind,
@@ -69,9 +70,15 @@ def classify_submission_result(text: str) -> SubmissionResult:
 
 
 class WorkflowEngine:
-    def __init__(self, store: LocalStore, solver: AISolver | None = None) -> None:
+    def __init__(
+        self,
+        store: LocalStore,
+        solver: Any | None = None,
+        solver_service: SolverService | None = None,
+    ) -> None:
         self.store = store
-        self.solver = solver or AISolver()
+        self.solver = solver
+        self.solver_service = solver_service
 
     @staticmethod
     def problem_set_from_candidate(candidate: ProblemSetCandidate) -> ProblemSetSummary:
@@ -137,30 +144,54 @@ class WorkflowEngine:
         self.store.log("info", f"created problem-set task {task.task_id} with {len(items)} items")
         return task
 
-    def continue_task(self, task: TaskRun, client) -> WorkflowEvent:
+    def create_problem_scope_task(
+        self,
+        title: str,
+        problems: list[ProblemSummary],
+        preferences: UserPreferences,
+        *,
+        mode: str = "problem_scope",
+    ) -> TaskRun:
+        items = [TaskItem.new(problem) for problem in problems]
+        task = TaskRun.new(
+            mode=mode,
+            title=title,
+            items=items,
+            preferences=preferences,
+            problem_set=None,
+        )
+        self.store.save_task(task)
+        self.store.log("info", f"created scoped task {task.task_id} with {len(items)} items")
+        return task
+
+    def step_task(self, task: TaskRun, client) -> WorkflowEvent:
         task.status = "running"
         self._advance_to_next_actionable(task)
-        event = WorkflowEvent(message="Queue resumed.", task=task, item=task.current_item())
+        self.store.save_task(task)
 
         while True:
             item = task.current_item()
             if item is None:
                 task.status = "completed"
                 self.store.save_task(task)
-                return WorkflowEvent("Queue completed.", task, queue_finished=True)
+                return WorkflowEvent("队列已完成。", task, queue_finished=True)
 
             if item.problem.accepted and task.preferences.skip_accepted and item.status == "pending":
                 item.status = "skipped"
-                item.skip_reason = "Already marked as accepted on PTA."
+                item.skip_reason = "PTA 已标记为通过。"
                 item.touch()
                 self.store.save_task(task)
+                self._advance_to_next_actionable(task)
+                continue
+
+            if item.status in TERMINAL_ITEM_STATUSES:
                 self._advance_to_next_actionable(task)
                 continue
 
             if item.status in {"pending", "retrying"}:
                 attempt = self._generate_attempt(task, item, client)
                 event = WorkflowEvent(
-                    message=f"Generated v{attempt.version} for {item.problem.label}.",
+                    message=f"已为 {item.problem.label} 生成 v{attempt.version}。",
                     task=task,
                     item=item,
                     attempt=attempt,
@@ -170,14 +201,14 @@ class WorkflowEngine:
                 if task.preferences.submission_policy != "auto_submit":
                     task.status = "paused"
                     self.store.save_task(task)
-                    return event
+                return event
 
             if item.status == "review_ready":
                 if task.preferences.submission_policy == "generate_only":
                     task.status = "paused"
                     self.store.save_task(task)
                     return WorkflowEvent(
-                        "Code generated. Submission policy is generate-only.",
+                        "代码已生成，当前策略为仅生成。",
                         task,
                         item=item,
                         requires_review=True,
@@ -186,53 +217,59 @@ class WorkflowEngine:
                     task.status = "paused"
                     self.store.save_task(task)
                     return WorkflowEvent(
-                        "Review required before submission.",
+                        "提交前需要人工审阅。",
                         task,
                         item=item,
                         requires_review=True,
                     )
-                event = self.submit_current(task, client)
-                if event.requires_review or event.queue_finished:
-                    return event
-                if task.status == "paused":
-                    return event
-                continue
-
-            if item.status in TERMINAL_ITEM_STATUSES:
-                self._advance_to_next_actionable(task)
-                continue
+                return self.submit_current(task, client)
 
             task.status = "paused"
             self.store.save_task(task)
             return WorkflowEvent(
-                f"Queue paused on {item.problem.label} with status {item.status}.",
+                f"队列在 {item.problem.label} 暂停，当前状态为 {item.status}。",
                 task,
                 item=item,
             )
+
+    def continue_task(self, task: TaskRun, client) -> WorkflowEvent:
+        event = WorkflowEvent(message="队列已恢复。", task=task, item=task.current_item())
+        while True:
+            event = self.step_task(task, client)
+            task = event.task
+            if event.requires_review or event.queue_finished:
+                return event
+            if task.status in {"paused", "completed", "failed", "cancelled"}:
+                return event
+            if task.preferences.submission_policy != "auto_submit":
+                return event
 
     def submit_current(self, task: TaskRun, client) -> WorkflowEvent:
         item = task.current_item()
         if item is None:
             task.status = "completed"
             self.store.save_task(task)
-            return WorkflowEvent("Queue completed.", task, queue_finished=True)
+            return WorkflowEvent("队列已完成。", task, queue_finished=True)
 
         attempt = self.store.load_attempt(task.task_id, item.last_attempt_id)
         if attempt is None:
-            return WorkflowEvent("No generated attempt is available for submission.", task, item=item)
+            return WorkflowEvent("当前题目没有可提交的生成版本。", task, item=item)
 
         self._ensure_problem_page(task, item, client)
         if not client.find_code_editor_and_fill(attempt.code):
             task.status = "paused"
+            task.last_error = f"{item.problem.label} 未找到代码编辑器。"
             self.store.save_task(task)
-            return WorkflowEvent("Could not locate the code editor on PTA.", task, item=item, attempt=attempt)
+            return WorkflowEvent("PTA 页面中未找到代码编辑器。", task, item=item, attempt=attempt)
 
         if not client.find_and_click_submit():
             task.status = "paused"
+            task.last_error = f"{item.problem.label} 未找到提交按钮。"
             self.store.save_task(task)
-            return WorkflowEvent("Could not locate the submit button on PTA.", task, item=item, attempt=attempt)
+            return WorkflowEvent("PTA 页面中未找到提交按钮。", task, item=item, attempt=attempt)
 
         result = classify_submission_result(client.get_submit_result())
+        attempt.judge_feedback = result.raw_text
         attempt.submission_result = result
         self.store.save_attempt(attempt)
 
@@ -248,14 +285,14 @@ class WorkflowEngine:
                 task.status = "completed"
                 self.store.save_task(task)
                 return WorkflowEvent(
-                    f"{item.problem.label} accepted. Queue completed.",
+                    f"{item.problem.label} 已通过，队列已完成。",
                     task,
                     item=item,
                     attempt=attempt,
                     queue_finished=True,
                 )
             return WorkflowEvent(
-                f"{item.problem.label} accepted.",
+                f"{item.problem.label} 已通过。",
                 task,
                 item=item,
                 attempt=attempt,
@@ -263,16 +300,24 @@ class WorkflowEngine:
 
         if self._should_retry(task, item):
             item.status = "retrying"
-            item.notes.append(f"Retry scheduled after {result.kind}.")
+            item.notes.append(f"判题结果为 {result.kind}，已安排重试。")
             self.store.log("warning", f"{task.task_id}:{item.problem.label} retry scheduled ({result.kind})")
             self.store.save_task(task)
-            if task.preferences.submission_policy == "auto_submit":
-                return self.continue_task(task, client)
             generated = self._generate_attempt(task, item, client)
+            if task.preferences.submission_policy == "auto_submit":
+                task.status = "running"
+                self.store.save_task(task)
+                return WorkflowEvent(
+                    f"{item.problem.label} 判题为 {result.kind}，已生成重试版本 v{generated.version}。",
+                    task,
+                    item=item,
+                    attempt=generated,
+                    requires_review=False,
+                )
             task.status = "paused"
             self.store.save_task(task)
             return WorkflowEvent(
-                f"{item.problem.label} failed with {result.kind}. Generated retry v{generated.version}.",
+                f"{item.problem.label} 判题为 {result.kind}，已生成重试版本 v{generated.version}。",
                 task,
                 item=item,
                 attempt=generated,
@@ -280,34 +325,24 @@ class WorkflowEngine:
             )
 
         item.status = "failed"
-        item.notes.append(f"Stopped after {item.attempt_count} attempts: {result.kind}.")
+        item.notes.append(f"已在 {item.attempt_count} 次尝试后失败：{result.kind}。")
+        task.last_error = f"{item.problem.label} 失败：{result.summary}"
         self.store.log("warning", f"{task.task_id}:{item.problem.label} failed after {item.attempt_count} attempts")
         self.store.save_task(task)
-
-        if task.preferences.stop_on_first_failure:
-            task.status = "paused"
-            task.last_error = f"{item.problem.label} failed with {result.kind}."
-            self.store.save_task(task)
-            return WorkflowEvent(
-                f"{item.problem.label} failed and the queue paused.",
-                task,
-                item=item,
-                attempt=attempt,
-            )
 
         self._advance_to_next_actionable(task)
         if task.current_item() is None:
             task.status = "completed"
             self.store.save_task(task)
             return WorkflowEvent(
-                f"{item.problem.label} failed. Queue completed with failures.",
+                f"{item.problem.label} 失败。全部题目已至少执行一遍，队列结束。",
                 task,
                 item=item,
                 attempt=attempt,
                 queue_finished=True,
             )
         return WorkflowEvent(
-            f"{item.problem.label} failed with {result.kind}. Moving to the next item.",
+            f"{item.problem.label} 失败，继续处理下一题。",
             task,
             item=item,
             attempt=attempt,
@@ -318,17 +353,34 @@ class WorkflowEngine:
         self.store.save_task(task)
         return task
 
-    def skip_current(self, task: TaskRun, reason: str = "Skipped by user.") -> WorkflowEvent:
+    def cancel_remaining(self, task: TaskRun, reason: str = "用户取消了剩余任务。") -> WorkflowEvent:
+        cancelled = 0
+        for item in task.items:
+            if item.status in TERMINAL_ITEM_STATUSES:
+                continue
+            if item.status == "accepted":
+                continue
+            item.status = "skipped"
+            item.skip_reason = reason
+            item.notes.append(reason)
+            item.touch()
+            cancelled += 1
+        task.status = "cancelled"
+        self._advance_to_next_actionable(task)
+        self.store.save_task(task)
+        return WorkflowEvent(f"已取消剩余 {cancelled} 项任务。", task, queue_finished=True)
+
+    def skip_current(self, task: TaskRun, reason: str = "用户跳过了当前题目。") -> WorkflowEvent:
         item = task.current_item()
         if item is None:
-            return WorkflowEvent("No current item to skip.", task)
+            return WorkflowEvent("当前没有可跳过的题目。", task)
         item.status = "skipped"
         item.skip_reason = reason
         item.touch()
         self._advance_to_next_actionable(task)
         task.status = "paused" if task.current_item() else "completed"
         self.store.save_task(task)
-        return WorkflowEvent(f"{item.problem.label} skipped.", task, item=item, queue_finished=task.status == "completed")
+        return WorkflowEvent(f"{item.problem.label} 已跳过。", task, item=item, queue_finished=task.status == "completed")
 
     def rerun_failed(self, task: TaskRun) -> WorkflowEvent:
         rerun_count = 0
@@ -338,19 +390,19 @@ class WorkflowEngine:
                 item.last_result = None
                 item.last_attempt_id = ""
                 item.attempt_count = 0
-                item.notes.append("Reset for rerun-failed.")
+                item.notes.append("已重置为失败题重跑。")
                 item.touch()
                 rerun_count += 1
         task.current_index = 0
         task.status = "queued"
         self._advance_to_next_actionable(task)
         self.store.save_task(task)
-        return WorkflowEvent(f"Reset {rerun_count} failed items for rerun.", task)
+        return WorkflowEvent(f"已重置 {rerun_count} 个失败题目，准备重跑。", task)
 
     def load_attempts_for_item(self, task: TaskRun, item: TaskItem | None) -> list[AttemptRecord]:
         if item is None:
             return []
-        return self.store.load_attempts(task.task_id, item.item_id)
+        return sorted(self.store.load_attempts(task.task_id, item.item_id), key=lambda attempt: attempt.version)
 
     def diff_attempt_versions(
         self,
@@ -362,7 +414,7 @@ class WorkflowEngine:
         left = version_map.get(left_version)
         right = version_map.get(right_version)
         if left is None or right is None:
-            return "Requested attempt versions were not found."
+            return "未找到请求比较的版本。"
         diff = unified_diff(
             left.code.splitlines(),
             right.code.splitlines(),
@@ -371,39 +423,49 @@ class WorkflowEngine:
             lineterm="",
         )
         result = "\n".join(diff)
-        return result or "No code differences."
+        return result or "版本间没有代码差异。"
 
     def _generate_attempt(self, task: TaskRun, item: TaskItem, client) -> AttemptRecord:
         self._ensure_problem_content(task, item, client)
         attempts = self.store.load_attempts(task.task_id, item.item_id)
         previous_attempt = attempts[-1] if attempts else None
-        previous_feedback = previous_attempt.submission_result.raw_text if previous_attempt and previous_attempt.submission_result else ""
-        history = summarize_history(
+        previous_feedback = (
+            previous_attempt.submission_result.raw_text
+            if previous_attempt and previous_attempt.submission_result
+            else ""
+        )
+        history = self._summarize_history(
             [
                 f"v{attempt.version}: {attempt.submission_result.kind if attempt.submission_result else 'generated'}"
                 for attempt in attempts
             ]
         )
-        request = SolveRequest(
+        request = SolverRequest(
             title=item.problem.title,
-            content=item.problem.content_snapshot,
+            material=self._solver_service().build_problem_material(
+                title=item.problem.title,
+                content=item.problem.content_snapshot,
+                raw_text=item.problem.raw_content_snapshot,
+            ),
             solver_mode=task.preferences.solver_mode,
+            solver_profile=task.preferences.solver_profile,
             previous_code=previous_attempt.code if previous_feedback else "",
             judge_feedback=previous_feedback,
             edit_summary=previous_attempt.edit_summary if previous_attempt else "",
             attempt_index=item.attempt_count + 1,
             attempt_history=history,
+            require_no_comments=True,
         )
-        prompt, code = self.solver.generate(request)
+        response = self._solver_service().solve(request)
         attempt = AttemptRecord.new(
             task_id=task.task_id,
             item_id=item.item_id,
             version=item.attempt_count + 1,
             solver_mode=task.preferences.solver_mode,
-            prompt=prompt,
-            code=code,
+            prompt=response.prompt,
+            code=response.code,
             judge_feedback=previous_feedback,
-            edit_summary="Generated by AI solver.",
+            edit_summary="由 AI 求解器生成。",
         )
         self.store.save_attempt(attempt)
         item.attempt_count = attempt.version
@@ -414,6 +476,16 @@ class WorkflowEngine:
         item.touch()
         return attempt
 
+    @staticmethod
+    def _summarize_history(history: Iterable[str], limit: int = 5) -> list[str]:
+        items = [item.strip() for item in history if item and item.strip()]
+        return items[-limit:]
+
+    def _solver_service(self) -> SolverService:
+        if self.solver_service is None:
+            self.solver_service = SolverService(solver=self.solver)
+        return self.solver_service
+
     def _ensure_problem_content(self, task: TaskRun, item: TaskItem, client) -> None:
         if item.problem.content_snapshot.strip():
             return
@@ -421,6 +493,7 @@ class WorkflowEngine:
         problem = client.get_problem_content()
         item.problem.title = problem.title or item.problem.title
         item.problem.content_snapshot = problem.content
+        item.problem.raw_content_snapshot = problem.raw_text
         item.problem.url = problem.url or item.problem.url
         item.touch()
         self.store.save_task(task)
@@ -436,6 +509,7 @@ class WorkflowEngine:
             problem = client.get_problem_content()
             item.problem.url = problem.url
             item.problem.content_snapshot = item.problem.content_snapshot or problem.content
+            item.problem.raw_content_snapshot = item.problem.raw_content_snapshot or problem.raw_text
             item.touch()
             self.store.save_task(task)
 

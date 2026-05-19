@@ -48,13 +48,11 @@ _DEFAULT_SETTINGS: dict[str, Any] = {
     "BROWSER_CHANNEL": "",
     "USER_PREFERENCES": {
         "submission_policy": "review_required",
-        "auto_retry_enabled": True,
-        "max_retries": 3,
-        "show_full_code_before_submit": True,
+        "retry_profile": "retry_3",
         "skip_accepted": True,
-        "stop_on_first_failure": False,
         "solver_mode": "conservative",
-        "browser_visible": True,
+        "solver_profile": "focused",
+        "queue_concurrency": 1,
     },
 }
 
