@@ -1,8 +1,8 @@
-"""Center panel presenter."""
+"""Center panel presenter for the guided page-flow TUI."""
 
 from __future__ import annotations
 
-from app_models import AttemptRecord
+from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary
 from domain.enums import OnboardingStep, ScreenMode
 from tui.view_models import CenterPanelViewModel, ListRow, read_items, read_text_block, read_value
 
@@ -10,19 +10,31 @@ from tui.view_models import CenterPanelViewModel, ListRow, read_items, read_text
 def present_center_panel(state) -> CenterPanelViewModel:
     if state.center_view == ScreenMode.ONBOARDING:
         rows = _present_onboarding_rows(state)
-        return CenterPanelViewModel(title="Onboarding", rows=rows)
+        return CenterPanelViewModel(
+            title="Onboarding",
+            rows=rows,
+            step_title="Setup",
+            step_subtitle="Configure API access and restore the PTA session before browsing problem sets.",
+            footer_summary=_selection_summary(state),
+        )
 
     if state.loading_problem_set_id and state.center_view == ScreenMode.PROBLEMS:
         if not state.data.problem_cache.get(state.loading_problem_set_id):
             return CenterPanelViewModel(
                 title="Problems",
                 rows=[ListRow("Loading problems...", row_id=state.loading_problem_set_id, disabled=True)],
+                step_title="Problems",
+                step_subtitle="Loading the selected problem set.",
+                footer_summary=_selection_summary(state),
             )
 
     if state.center_view == ScreenMode.SETS:
         return CenterPanelViewModel(
-            title=_source_title(_problem_set_source(state), "Problem Sets"),
+            title="Problem Sets",
             rows=_problem_set_rows(state),
+            step_title="Step 1: Choose Problem Sets",
+            step_subtitle="Browse available sets. Enter opens a set, Space selects the whole set.",
+            footer_summary=_selection_summary(state),
         )
 
     if state.center_view == ScreenMode.PROBLEMS:
@@ -32,34 +44,70 @@ def present_center_panel(state) -> CenterPanelViewModel:
             return CenterPanelViewModel(
                 title="Problems",
                 rows=[ListRow(f"Load failed: {error}", row_id=set_id, disabled=True)],
+                step_title="Step 2: Choose Problems",
+                step_subtitle="The selected problem set could not be loaded.",
+                footer_summary=_selection_summary(state),
             )
         return CenterPanelViewModel(
-            title=_source_title(_problem_source(state), "Problems"),
+            title="Problems",
             rows=_problem_rows(state),
+            step_title="Step 2: Choose Problems",
+            step_subtitle=_problem_step_subtitle(state),
+            footer_summary=_selection_summary(state),
+        )
+
+    if state.center_view == ScreenMode.REVIEW_SELECTION:
+        rows = _review_rows(state)
+        if rows:
+            return CenterPanelViewModel(
+                title="Review Selection",
+                rows=rows,
+                step_title="Step 3: Review Selection",
+                step_subtitle="Inspect the final queue scope. Space prepares the queue. X clears all selections.",
+                footer_summary=_selection_summary(state),
+            )
+        return CenterPanelViewModel(
+            title="Review Selection",
+            rows=[ListRow("No selected problem sets or problems yet.", row_id="review-empty", disabled=True)],
+            step_title="Step 3: Review Selection",
+            step_subtitle="Choose one or more sets or problems first.",
+            footer_summary=_selection_summary(state),
         )
 
     if state.center_view == ScreenMode.QUEUE:
         rows = _queue_rows(state)
         if rows:
             return CenterPanelViewModel(
-                title=_source_title(_queue_source(state), "Queue"),
+                title="Queue",
                 rows=rows,
+                step_title="Step 4: Run Queue",
+                step_subtitle="Monitor the queue and open attempt history for the current item.",
+                footer_summary=_queue_summary(state),
             )
         return CenterPanelViewModel(
             title="Queue",
             rows=[ListRow("No queue prepared.", row_id="empty", disabled=True)],
+            step_title="Step 4: Run Queue",
+            step_subtitle="Prepare a queue from the review page first.",
+            footer_summary=_selection_summary(state),
         )
 
     if state.center_view == ScreenMode.ATTEMPTS:
         rows = _attempt_rows(state)
         if rows:
             return CenterPanelViewModel(
-                title=_source_title(_attempt_source(state), "Attempts"),
+                title="Attempts",
                 rows=rows,
+                step_title="Attempt History",
+                step_subtitle="Inspect generated versions and switch the detail view with C/J/D/T.",
+                footer_summary=_attempt_summary(state),
             )
         return CenterPanelViewModel(
             title="Attempts",
             rows=[ListRow("No attempts for the selected item yet.", row_id="attempts", disabled=True)],
+            step_title="Attempt History",
+            step_subtitle="Open attempts from the queue after a generation step has completed.",
+            footer_summary=_queue_summary(state),
         )
 
     return CenterPanelViewModel(title="Center", rows=[])
@@ -67,10 +115,6 @@ def present_center_panel(state) -> CenterPanelViewModel:
 
 def present_center_rows(state) -> list[ListRow]:
     return present_center_panel(state).rows
-
-
-def _source_title(source: object | None, fallback: str) -> str:
-    return str(read_value(source, "title", "panel_title", default=fallback) or fallback)
 
 
 def _problem_set_source(state) -> object | None:
@@ -113,8 +157,8 @@ def _attempt_source(state) -> object | None:
 
 def _problem_set_rows(state) -> list[ListRow]:
     source = _problem_set_source(state)
+    rows: list[ListRow] = []
     if source is not None:
-        rows = []
         items = read_items(source, "cards", "rows", "items")
         if not items and isinstance(source, list):
             items = list(source)
@@ -132,13 +176,15 @@ def _problem_set_rows(state) -> list[ListRow]:
             )
         if rows:
             return rows
-    return [ListRow(item.name, payload=item, row_id=item.problem_set_id) for item in state.data.problem_sets]
+    for item in state.data.problem_sets:
+        rows.append(ListRow(item.name, payload=item, row_id=item.problem_set_id))
+    return rows
 
 
 def _problem_rows(state) -> list[ListRow]:
     source = _problem_source(state)
+    rows: list[ListRow] = []
     if source is not None:
-        rows = []
         items = read_items(source, "cards", "rows", "items")
         if not items and isinstance(source, list):
             items = list(source)
@@ -157,20 +203,62 @@ def _problem_rows(state) -> list[ListRow]:
         if rows:
             return rows
     return [
-        ListRow(
-            f"{item.label} {item.title}".strip(),
-            payload=item,
-            row_id=item.problem_id,
-        )
+        ListRow(f"{item.label} {item.title}".strip(), payload=item, row_id=item.problem_id)
         for item in state.data.problem_cache.get(state.current_problem_set_id, [])
     ]
+
+
+def _review_rows(state) -> list[ListRow]:
+    rows: list[ListRow] = []
+    problem_set_cards = read_value(getattr(state, "data", None), "problem_set_cards", default=None)
+    if isinstance(problem_set_cards, list):
+        for card in problem_set_cards:
+            set_id = str(read_value(card, "problem_set_id", default=""))
+            if set_id in state.selected_sets:
+                rows.append(
+                    ListRow(
+                        f"[Set] {read_value(card, 'display_title', 'raw_name', default=set_id)}",
+                        payload=card,
+                        row_id=f"set:{set_id}",
+                    )
+                )
+
+    cards_by_set = read_value(getattr(state, "data", None), "problem_cards_by_set", default=None) or {}
+    if isinstance(cards_by_set, dict):
+        for set_id, selected_ids in sorted(state.selected_problems_by_set.items()):
+            cards = cards_by_set.get(set_id)
+            if isinstance(cards, list):
+                for card in cards:
+                    problem_id = str(read_value(card, "problem_id", default=""))
+                    if problem_id in selected_ids:
+                        label = str(read_value(card, "label", default="")).strip()
+                        title = str(read_value(card, "display_title", "raw_title", default="")).strip()
+                        rows.append(
+                            ListRow(
+                                f"[Problem] {label} {title}".strip(),
+                                payload=card,
+                                row_id=f"problem:{set_id}:{problem_id}",
+                            )
+                        )
+                continue
+            problems = state.data.problem_cache.get(set_id, [])
+            for problem in problems:
+                if problem.problem_id in selected_ids:
+                    rows.append(
+                        ListRow(
+                            f"[Problem] {problem.label} {problem.title}".strip(),
+                            payload=problem,
+                            row_id=f"problem:{set_id}:{problem.problem_id}",
+                        )
+                    )
+    return rows
 
 
 def _queue_rows(state) -> list[ListRow]:
     source = _queue_source(state)
     if source is None:
         return []
-    items = read_items(source, "cards", "rows", "items")
+    items = read_items(source, "items", "cards", "rows")
     if not items and isinstance(source, list):
         items = list(source)
     if not items:
@@ -182,6 +270,11 @@ def _queue_rows(state) -> list[ListRow]:
         selected_index = max(0, int(explicit_current_index))
     elif source is state.queue.current_task:
         selected_index = max(0, int(state.queue.current_task.current_index))
+    else:
+        for index, item in enumerate(items):
+            if bool(read_value(item, "is_current", default=False)):
+                selected_index = index
+                break
 
     rows: list[ListRow] = []
     for index, item in enumerate(items):
@@ -203,7 +296,7 @@ def _attempt_rows(state) -> list[ListRow]:
     source = _attempt_source(state)
     if source is None:
         return []
-    items = read_items(source, "rows", "attempts", "items")
+    items = read_items(source, "attempts", "rows", "items")
     if not items and isinstance(source, list):
         items = list(source)
     if items and items is not state.data.attempts_for_current_item:
@@ -230,26 +323,14 @@ def _present_onboarding_rows(state) -> list[ListRow]:
     if state.onboarding.step == OnboardingStep.API_CONFIG:
         return [
             ListRow("Open API and queue configuration", row_id="onboarding-api"),
-            ListRow(
-                f"Solver profile: {state.onboarding.solver_profile_input or state.preferences.solver_profile}",
-                row_id="onboarding-profile",
-                disabled=True,
-            ),
-            ListRow(
-                f"Queue concurrency: {state.onboarding.queue_concurrency_input or state.preferences.queue_concurrency}",
-                row_id="onboarding-concurrency",
-                disabled=True,
-            ),
+            ListRow(f"Solver profile: {state.onboarding.solver_profile_input or state.preferences.solver_profile}", row_id="onboarding-profile", disabled=True),
+            ListRow(f"Queue concurrency: {state.onboarding.queue_concurrency_input or state.preferences.queue_concurrency}", row_id="onboarding-concurrency", disabled=True),
         ]
     if state.onboarding.step == OnboardingStep.PTA_LOGIN:
         return [
             ListRow("Open PTA login browser", row_id="onboarding-login"),
             ListRow("Confirm login after browser auth", row_id="onboarding-confirm"),
-            ListRow(
-                f"PTA status: {state.health.pta_label()}",
-                row_id="onboarding-status",
-                disabled=True,
-            ),
+            ListRow(f"PTA status: {state.health.pta_label()}", row_id="onboarding-status", disabled=True),
         ]
     return [ListRow("Setup complete.", row_id="onboarding-done", disabled=True)]
 
@@ -263,11 +344,7 @@ def _present_attempt_row(state, attempt: AttemptRecord) -> ListRow:
     if 0 <= selected_index < len(attempts):
         selected_attempt_id = attempts[selected_index].attempt_id
     marker = ">" if selected_attempt_id == attempt.attempt_id else " "
-    return ListRow(
-        f"{marker} v{attempt.version} [{result}]{edited}",
-        payload=attempt,
-        row_id=attempt.attempt_id,
-    )
+    return ListRow(f"{marker} v{attempt.version} [{result}]{edited}", payload=attempt, row_id=attempt.attempt_id)
 
 
 def _problem_set_prompt(item: object) -> str:
@@ -278,9 +355,11 @@ def _problem_set_prompt(item: object) -> str:
     subtitle = str(read_value(item, "display_subtitle", default="")).strip()
     deadline = str(read_value(item, "display_deadline", default="")).strip()
     status = str(read_value(item, "display_status", default="")).strip()
-    count = str(read_value(item, "problem_count_label", default="")).strip()
-    parts = [part for part in (title, subtitle, deadline, status, count) if part]
-    return " | ".join(parts)
+    prefix = "[x]" if bool(read_value(item, "selected", default=False)) else "[ ]"
+    compact = " · ".join(part for part in (subtitle, deadline, status) if part)
+    if compact:
+        return f"{prefix} {title}  |  {compact}".strip()
+    return f"{prefix} {title}".strip()
 
 
 def _problem_prompt(item: object) -> str:
@@ -290,17 +369,17 @@ def _problem_prompt(item: object) -> str:
     label = str(read_value(item, "label", "problem_label", default="")).strip()
     title = str(read_value(item, "display_title", "title", "problem_title", "name", default="")).strip()
     status = str(read_value(item, "display_status", default="")).strip()
+    prefix = "[x]" if bool(read_value(item, "selected", default=False)) else "[ ]"
     body = f"{label} {title}".strip()
     if status:
-        return f"{body} [{status}]".strip()
-    return body
+        return f"{prefix} {body}  |  {status}".strip()
+    return f"{prefix} {body}".strip()
 
 
 def _queue_prompt(item: object, *, is_current: bool) -> str:
     explicit = read_text_block(item, "display_text", "row_text")
     if explicit:
         return explicit
-
     problem = read_value(item, "problem", default=None)
     label = str(read_value(item, "label", "problem_label", default=read_value(problem, "label", "problem_label", default="")) or "").strip()
     title = str(read_value(item, "title", "display_title", "problem_title", default=read_value(problem, "title", "problem_title", default="")) or "").strip()
@@ -309,11 +388,11 @@ def _queue_prompt(item: object, *, is_current: bool) -> str:
     attempts = read_value(item, "attempt_count", default=None)
     body = f"{label} {title}".strip() or str(read_value(item, "name", "id", default="")).strip()
     prefix = ">" if is_current else " "
-    detail_parts = [part for part in (status, stage) if part]
+    suffix_parts = [part for part in (status, stage) if part]
     if attempts not in {None, ""}:
-        detail_parts.append(f"attempts {attempts}")
-    if detail_parts and body:
-        return f"{prefix} [{' / '.join(detail_parts)}] {body}".strip()
+        suffix_parts.append(f"attempts {attempts}")
+    if suffix_parts:
+        return f"{prefix} {body}  |  {' · '.join(suffix_parts)}".strip()
     return f"{prefix} {body}".strip()
 
 
@@ -336,3 +415,61 @@ def _attempt_prompt(item: object, *, is_selected: bool) -> str:
     if edited:
         parts.append("edited")
     return " ".join(part for part in parts if part).strip()
+
+
+def _selection_summary(state) -> str:
+    set_count = len(state.selected_sets)
+    problem_count = sum(len(items) for items in state.selected_problems_by_set.values())
+    if set_count == 0 and problem_count == 0:
+        return "No selections yet. Choose whole sets or individual problems to build a queue."
+    return f"Selected sets: {set_count}  |  Selected problems: {problem_count}  |  Space prepares review"
+
+
+def _problem_step_subtitle(state) -> str:
+    set_card = _current_problem_set_card(state)
+    title = ""
+    if set_card is not None:
+        title = str(read_value(set_card, "display_title", "raw_name", default="")).strip()
+    elif state.current_problem_set_id:
+        title = state.current_problem_set_id
+    if title:
+        return f"Inside {title}. Space selects individual problems. Enter returns full context in the detail pane."
+    return "Select individual problems from the current set."
+
+
+def _queue_summary(state) -> str:
+    snapshot = _queue_source(state)
+    if snapshot is not None:
+        summary = read_value(snapshot, "summary", default=None)
+        if summary is not None:
+            return "Accepted: {accepted}  Failed: {failed}  Pending: {pending}  Running: {running}".format(
+                accepted=read_value(summary, "accepted", default=0),
+                failed=read_value(summary, "failed", default=0),
+                pending=read_value(summary, "pending", default=0),
+                running=read_value(summary, "running", default=0),
+            )
+    return _selection_summary(state)
+
+
+def _attempt_summary(state) -> str:
+    source = _attempt_source(state)
+    items = read_items(source, "attempts", "rows", "items")
+    if not items and isinstance(source, list):
+        items = list(source)
+    if not items:
+        return "No attempts available for the current queue item."
+    return f"Attempts: {len(items)}  |  Detail mode: {state.ui.attempt_detail_mode}"
+
+
+def _current_problem_set_card(state) -> object | None:
+    cards = read_value(getattr(state, "data", None), "problem_set_cards", default=None)
+    if not isinstance(cards, list):
+        return None
+    if state.center_view == ScreenMode.SETS:
+        index = state.center_index(ScreenMode.SETS)
+        if 0 <= index < len(cards):
+            return cards[index]
+    for card in cards:
+        if str(read_value(card, "problem_set_id", default="")) == state.current_problem_set_id:
+            return card
+    return None

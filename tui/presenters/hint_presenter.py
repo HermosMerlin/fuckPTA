@@ -30,9 +30,11 @@ def present_hint(state) -> str:
         return "Esc returns when onboarding is complete."
 
     if state.center_view == ScreenMode.SETS:
-        return "Enter opens a set. Z selects. Space prepares a queue. P toggles task list. Left Enter opens preferences."
+        return "Enter opens the highlighted set. Z selects the whole set. Space moves to review after you have a selection."
     if state.center_view == ScreenMode.PROBLEMS:
-        return "Z selects a problem. Space prepares a queue. R refreshes. Esc goes back. Left Enter opens preferences."
+        return "Z selects the highlighted problem. Space moves to review. R reloads this set. Esc goes back."
+    if state.center_view == ScreenMode.REVIEW_SELECTION:
+        return "Space prepares the queue. Esc returns. X clears all selections. Review the scope before running."
     if state.center_view == ScreenMode.QUEUE:
         return "Space starts or resumes. X pauses. S submits the latest version. Enter opens attempts."
     if state.center_view == ScreenMode.ATTEMPTS:

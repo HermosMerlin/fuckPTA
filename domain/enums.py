@@ -18,6 +18,7 @@ class OnboardingStep:
 class ScreenMode:
     SETS = "sets"
     PROBLEMS = "problems"
+    REVIEW_SELECTION = "review_selection"
     QUEUE = "queue"
     ATTEMPTS = "attempts"
     ONBOARDING = "onboarding"
@@ -29,7 +30,7 @@ class FocusRegion:
     RIGHT = "right"
     MODAL = "modal"
 
-    ORDER = (LEFT, CENTER, RIGHT)
+    ORDER = (CENTER, RIGHT)
 
 
 class RightPanelMode:

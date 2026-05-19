@@ -28,6 +28,9 @@ class PendingProblemViewModel:
 class CenterPanelViewModel:
     title: str
     rows: list[ListRow] = field(default_factory=list)
+    step_title: str = ""
+    step_subtitle: str = ""
+    footer_summary: str = ""
 
 
 @dataclass(slots=True)
@@ -36,6 +39,13 @@ class RightPanelViewModel:
     detail_body: str
     supplement_title: str
     supplement_rows: list[ListRow] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class StepHeaderViewModel:
+    title: str
+    subtitle: str = ""
+    progress_label: str = ""
 
 
 @dataclass(slots=True)

@@ -115,6 +115,12 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if entry is not None:
             next_state.restore_navigation(entry)
             next_state.focus_region = "center"
+        elif next_state.center_view == ScreenMode.REVIEW_SELECTION:
+            if next_state.current_problem_set_id:
+                next_state.center_view = ScreenMode.PROBLEMS
+            else:
+                next_state.center_view = ScreenMode.SETS
+            next_state.focus_region = "center"
         elif next_state.center_view == ScreenMode.PROBLEMS:
             next_state.center_view = ScreenMode.SETS
             next_state.focus_region = "center"
@@ -322,6 +328,10 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.selected_problems_by_set.pop(set_id, None)
         _sync_problem_set_card_selection(next_state)
         _sync_problem_card_selection(next_state, set_id)
+        if next_state.center_view == ScreenMode.REVIEW_SELECTION and next_state.selection_count() == 0:
+            next_state.center_view = ScreenMode.SETS
+            next_state.focus_region = "center"
+            next_state.message = "Selection is empty. Back to problem sets."
         return next_state, commands
 
     if action.type == "selection.clear":
@@ -330,10 +340,14 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         _sync_problem_set_card_selection(next_state)
         for set_id in list(next_state.data.problem_cards_by_set):
             _sync_problem_card_selection(next_state, set_id)
+        if next_state.center_view == ScreenMode.REVIEW_SELECTION:
+            next_state.center_view = ScreenMode.SETS
+            next_state.focus_region = "center"
+            next_state.message = "Selection cleared. Back to problem sets."
         return next_state, commands
 
     if action.type == "ui.toggle_right_panel":
-        if next_state.center_view not in {ScreenMode.SETS, ScreenMode.PROBLEMS}:
+        if next_state.center_view not in {ScreenMode.SETS, ScreenMode.PROBLEMS, ScreenMode.REVIEW_SELECTION}:
             return next_state, commands
         next_state.right_panel_mode = (
             "summary" if next_state.right_panel_mode == "task_list" else "task_list"
@@ -579,9 +593,12 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.ui.notice_content = "Queue execution is locked until API and PTA are both ready."
             next_state.focus_region = "modal"
             return next_state, commands
-        next_state.modal_state = ModalState.START_RUN_CONFIRM
-        next_state.ui.modal_payload = {"selection_count": next_state.selection_count()}
-        next_state.focus_region = "modal"
+        if next_state.center_view != ScreenMode.REVIEW_SELECTION:
+            next_state.push_navigation()
+        next_state.center_view = ScreenMode.REVIEW_SELECTION
+        next_state.set_center_index(ScreenMode.REVIEW_SELECTION, 0)
+        next_state.focus_region = "center"
+        next_state.message = "Review the selected scope before queue preparation."
         return next_state, commands
 
     if action.type == "run.confirmed":

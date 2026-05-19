@@ -82,6 +82,15 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(next_state.modal_state, "execution-locked")
         self.assertFalse(commands)
 
+    def test_run_requested_routes_to_review_selection(self) -> None:
+        state = AppState()
+        state.selected_sets.add("set-1")
+        state.ui.health_snapshot = make_health_snapshot()
+        state.health = HealthState(pta_session_state="readable", api_state="readable", model_name="demo")
+        next_state, commands = reduce(state, action("run.requested"))
+        self.assertEqual(next_state.center_view, "review_selection")
+        self.assertFalse(commands)
+
     def test_run_confirmed_then_prepared_auto_starts_queue(self) -> None:
         state = AppState()
         state.selected_sets.add("set-1")
@@ -237,6 +246,13 @@ class ReducerTests(unittest.TestCase):
             action("queue.event", task=task, queue_snapshot=queue_snapshot, message="Paused."),
         )
         self.assertIs(next_state.queue.snapshot, queue_snapshot)
+
+    def test_selection_clear_leaves_review_and_returns_to_sets(self) -> None:
+        state = AppState()
+        state.center_view = "review_selection"
+        state.selected_sets.add("set-1")
+        next_state, _ = reduce(state, action("selection.clear"))
+        self.assertEqual(next_state.center_view, "sets")
 
 
 if __name__ == "__main__":

@@ -187,7 +187,7 @@ if TEXTUAL_AVAILABLE:
                 self.assertEqual(app.state.center_view, "onboarding")
                 self.assertEqual(app.center_rows[0].row_id, "onboarding-api")
 
-        async def test_ready_main_view_opens_start_modal_and_closes_it(self) -> None:
+        async def test_ready_main_view_routes_to_review_selection(self) -> None:
             store = FakeStore(problem_sets=[make_problem_set("set-1", "One")])
             app = self.build_app(store)
 
@@ -199,10 +199,7 @@ if TEXTUAL_AVAILABLE:
                 app._rebuild_all()
 
                 app.dispatcher.dispatch(action("run.requested"))
-                self.assertEqual(app.state.modal_state, "start_run")
-
-                app.dispatcher.dispatch(action("modal.close"))
-                self.assertIsNone(app.state.modal_state)
+                self.assertEqual(app.state.center_view, "review_selection")
 
         async def test_startup_does_not_restore_problem_sets_from_cache(self) -> None:
             store = FakeStore(problem_sets=[make_problem_set("set-1", "One")])
@@ -244,15 +241,10 @@ if TEXTUAL_AVAILABLE:
                 )
                 app._rebuild_all()
 
-                app.dispatcher.dispatch(
-                    action(
-                        "run.prepared",
-                        task=make_task(),
-                        queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(),
-                        message="Prepared queue.",
-                        missing_cache={},
-                    )
-                )
+                app.dispatcher.dispatch(action("run.requested"))
+                self.assertEqual(app.state.center_view, "review_selection")
+                app.dispatcher.dispatch(action("run.confirmed"))
+                app.dispatcher.dispatch(action("run.prepared", task=make_task(), queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(), message="Prepared queue.", missing_cache={}))
                 self.assertEqual(app.state.center_view, "queue")
 
                 app.dispatcher.dispatch(action("attempts.open", item_index=app.state.center_index("queue")))
@@ -451,23 +443,17 @@ if TEXTUAL_AVAILABLE:
                 )
                 self.assertEqual(app.center_rows[0].row_id, "p-1")
 
-        async def test_task_list_panel_tracks_selected_items(self) -> None:
+        async def test_footer_summary_and_step_title_update_with_selection(self) -> None:
             store = FakeStore(problem_sets=[make_problem_set("set-1", "One")])
             app = self.build_app(store)
 
             async with app.run_test(size=(120, 36)) as pilot:
                 await pilot.pause()
-                app.state.data.problem_cache["set-1"] = [
-                    ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a"),
-                    ProblemSummary(problem_id="p-2", label="B", title="Beta", url="https://example.com/b"),
-                ]
-                app.state.selected_problems_by_set = {"set-1": {"p-2"}}
+                app.state.selected_sets.add("set-1")
                 app._rebuild_all()
-
-                app.dispatcher.dispatch(action("ui.toggle_right_panel"))
                 await pilot.pause()
-                self.assertEqual(app.state.right_panel_mode, "task_list")
-                self.assertEqual([row.row_id for row in app.right_rows], ["p-2"])
+                self.assertIn("Step 1: Choose Problem Sets", app.query_one("#step-title").renderable)
+                self.assertIn("Selected sets: 1", app.query_one("#selection-summary").renderable)
 
         async def test_modal_input_order_is_driven_by_presenter(self) -> None:
             app = self.build_app(FakeStore())

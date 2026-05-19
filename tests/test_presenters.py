@@ -44,7 +44,6 @@ class PresenterTests(unittest.TestCase):
 
     def test_right_panel_lists_selected_subset(self) -> None:
         state = AppState()
-        state.right_panel_mode = "task_list"
         state.data.problem_sets = [ProblemSetSummary(problem_set_id="set-1", name="One", url="https://example.com")]
         state.data.problem_cache = {
             "set-1": [
@@ -54,7 +53,7 @@ class PresenterTests(unittest.TestCase):
         }
         state.selected_problems_by_set = {"set-1": {"p-2"}}
         rows = present_right_rows(state)
-        self.assertEqual([row.row_id for row in rows], ["p-2"])
+        self.assertEqual(rows[0].row_id, "selected-sets")
 
     def test_attempt_right_panel_lists_modes(self) -> None:
         state = AppState()
@@ -131,13 +130,15 @@ class PresenterTests(unittest.TestCase):
                     "display_deadline": "Due soon",
                     "display_status": "Active",
                     "problem_count_label": "8 problems",
+                    "selected": True,
                 },
             )(),
         ]
         rows = present_center_rows(state)
         self.assertEqual(rows[0].row_id, "set-9")
+        self.assertTrue(rows[0].prompt.startswith("[x]"))
         self.assertIn("Card Nine", rows[0].prompt)
-        self.assertIn("8 problems", rows[0].prompt)
+        self.assertIn("Due soon", rows[0].prompt)
 
     def test_center_panel_prefers_problem_cards_snapshot(self) -> None:
         state = AppState()
@@ -147,11 +148,28 @@ class PresenterTests(unittest.TestCase):
             ProblemSummary(problem_id="raw-1", label="R", title="Raw Title", url="https://example.com/raw"),
         ]
         state.data.problem_cards_by_set["set-1"] = [
-            type("ProblemCardModel", (), {"problem_id": "snap-1", "label": "A", "display_title": "Snapshot Title", "display_status": "Accepted"})(),
+            type("ProblemCardModel", (), {"problem_id": "snap-1", "label": "A", "display_title": "Snapshot Title", "display_status": "Accepted", "selected": True})(),
         ]
         rows = present_center_rows(state)
         self.assertEqual(rows[0].row_id, "snap-1")
+        self.assertTrue(rows[0].prompt.startswith("[x]"))
         self.assertIn("Snapshot Title", rows[0].prompt)
+
+    def test_review_selection_page_lists_final_scope(self) -> None:
+        state = AppState()
+        state.center_view = "review_selection"
+        state.selected_sets.add("set-1")
+        state.selected_problems_by_set = {"set-2": {"p-2"}}
+        state.data.problem_set_cards = [
+            type("ProblemSetCardModel", (), {"problem_set_id": "set-1", "display_title": "Set One"})(),
+        ]
+        state.data.problem_cards_by_set = {
+            "set-2": [
+                type("ProblemCardModel", (), {"problem_id": "p-2", "label": "B", "display_title": "Beta"})(),
+            ]
+        }
+        rows = present_center_rows(state)
+        self.assertEqual([row.row_id for row in rows[:2]], ["set:set-1", "problem:set-2:p-2"])
 
     def test_attempt_snapshot_can_drive_modes_and_detail(self) -> None:
         state = AppState()

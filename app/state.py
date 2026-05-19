@@ -85,6 +85,7 @@ class NavigationEntry:
     screen: str
     current_problem_set_id: str = ""
     center_index: int = 0
+    focus_region: str = FocusRegion.CENTER
 
 
 @dataclass(slots=True)
@@ -127,6 +128,9 @@ class UiState:
     detail_snapshot: object | None = None
     supplement_snapshot: object | None = None
     left_action_card: object | None = None
+    step_title: str = ""
+    step_subtitle: str = ""
+    footer_summary: str = ""
 
 
 @dataclass(slots=True)
@@ -289,6 +293,7 @@ class AppState:
                 screen=self.center_view,
                 current_problem_set_id=self.current_problem_set_id,
                 center_index=self.center_index(),
+                focus_region=self.focus_region,
             )
         )
 
@@ -301,6 +306,7 @@ class AppState:
         self.center_view = entry.screen
         self.current_problem_set_id = entry.current_problem_set_id
         self.set_center_index(entry.screen, entry.center_index)
+        self.focus_region = entry.focus_region
 
     def focus_next_region(self) -> None:
         order = FocusRegion.ORDER
