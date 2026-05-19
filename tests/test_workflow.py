@@ -3,9 +3,10 @@ from __future__ import annotations
 import unittest
 
 from app_models import AttemptRecord, ProblemSummary, SubmissionResult, TaskItem, TaskRun, UserPreferences
-from domain.ai_models import ProblemMaterial, SolverResponse
+from domain.ai_models import SolverResponse
+from infra.solver_service import ProblemMaterialBuilder
 from pta_models import ProblemContent
-from workflow import WorkflowEngine
+from workflow import WorkflowEngine, classify_submission_result
 
 
 class FakeStore:
@@ -38,10 +39,19 @@ class FakeClient:
     def __init__(self) -> None:
         self.problem_content = ProblemContent(
             title="A + B",
-            content="Read two integers and output their sum.",
+            content="",
             url="https://example.com/problem",
-            raw_text="Read two integers and output their sum. raw",
+            raw_text=(
+                "Collect\n"
+                "A + B\n"
+                "Read two integers and output their sum.\n"
+                "Sample Input\n"
+                "1 2\n"
+                "Sample Output\n"
+                "3\n"
+            ),
         )
+        self.submit_result_text = "Wrong Answer on sample 2"
 
     def find_code_editor_and_fill(self, code: str) -> bool:
         return True
@@ -50,7 +60,7 @@ class FakeClient:
         return True
 
     def get_submit_result(self) -> str:
-        return "Wrong Answer on sample 2"
+        return self.submit_result_text
 
     def open_problem_url(self, url: str) -> None:
         return None
@@ -62,9 +72,10 @@ class FakeClient:
 class FakeSolverService:
     def __init__(self) -> None:
         self.requests = []
+        self.material_builder = ProblemMaterialBuilder()
 
-    def build_problem_material(self, *, title: str, content: str, raw_text: str = "") -> ProblemMaterial:
-        return ProblemMaterial(title=title, statement=content or raw_text, raw_text=raw_text)
+    def build_problem_material(self, *, title: str, content: str, raw_text: str = ""):
+        return self.material_builder.build(title=title, content=content, raw_text=raw_text)
 
     def solve(self, request) -> SolverResponse:
         self.requests.append(request)
@@ -76,6 +87,11 @@ def make_problem(problem_id: str, label: str) -> ProblemSummary:
 
 
 class WorkflowEngineTests(unittest.TestCase):
+    def test_classify_submission_result_uses_normalizer(self) -> None:
+        result = classify_submission_result("Compile Error: missing semicolon")
+        self.assertEqual(result.kind, "compile_error")
+        self.assertFalse(result.accepted)
+
     def test_submit_failure_continues_to_next_item(self) -> None:
         store = FakeStore()
         engine = WorkflowEngine(store)
@@ -117,13 +133,29 @@ class WorkflowEngineTests(unittest.TestCase):
         event = engine.step_task(task, FakeClient())
 
         self.assertTrue(event.requires_review)
-        self.assertEqual(task.items[0].problem.content_snapshot, "Read two integers and output their sum.")
-        self.assertEqual(task.items[0].problem.raw_content_snapshot, "Read two integers and output their sum. raw")
+        self.assertEqual(task.items[0].problem.content_snapshot, "")
+        self.assertIn("Read two integers and output their sum.", task.items[0].problem.raw_content_snapshot)
         request = solver_service.requests[0]
+        self.assertEqual(request.material.statement.splitlines()[0], "A + B")
         self.assertEqual(request.solver_profile, "focused")
         self.assertTrue(request.require_no_comments)
 
-    def test_retry_generation_passes_previous_feedback_back_to_solver(self) -> None:
+    def test_problem_content_is_refetched_even_when_snapshot_exists(self) -> None:
+        store = FakeStore()
+        solver_service = FakeSolverService()
+        engine = WorkflowEngine(store, solver_service=solver_service)
+        preferences = UserPreferences(submission_policy="review_required")
+        task = TaskRun.new(mode="single", title="Demo", items=[TaskItem.new(make_problem("p-1", "A"))], preferences=preferences)
+        item = task.items[0]
+        item.problem.content_snapshot = "Old cached content"
+        item.problem.raw_content_snapshot = "Old cached raw"
+
+        engine.step_task(task, FakeClient())
+
+        self.assertEqual(item.problem.content_snapshot, "")
+        self.assertIn("Read two integers and output their sum.", item.problem.raw_content_snapshot)
+
+    def test_retry_generation_passes_history_feedback_and_edit_summary_back_to_solver(self) -> None:
         store = FakeStore()
         solver_service = FakeSolverService()
         engine = WorkflowEngine(store, solver_service=solver_service)
@@ -141,11 +173,14 @@ class WorkflowEngineTests(unittest.TestCase):
             solver_mode=preferences.solver_mode,
             prompt="prompt",
             code="int main(){return 0;}",
+            judge_feedback="WA on sample 2",
+            edit_summary="Changed loop bounds",
+            manually_edited=True,
         )
         previous.submission_result = SubmissionResult(
             kind="wrong_answer",
-            raw_text="Wrong Answer",
-            summary="Wrong Answer",
+            raw_text="Wrong Answer on sample 2",
+            summary="Wrong Answer on sample 2",
             accepted=False,
         )
         store.save_attempt(previous)
@@ -156,9 +191,23 @@ class WorkflowEngineTests(unittest.TestCase):
 
         request = solver_service.requests[-1]
         self.assertEqual(request.previous_code, "int main(){return 0;}")
-        self.assertEqual(request.judge_feedback, "Wrong Answer")
-        self.assertTrue(request.require_no_comments)
-        self.assertEqual(request.solver_profile, "focused")
+        self.assertEqual(request.judge_feedback, "Wrong Answer on sample 2")
+        self.assertEqual(request.edit_summary, "Changed loop bounds")
+        self.assertIn("v1: verdict=wrong_answer; edited=manual", request.attempt_history[0])
+        self.assertIn("feedback=Wrong Answer on sample 2", request.attempt_history[0])
+
+    def test_problem_content_falls_back_to_raw_text_for_solver_material(self) -> None:
+        store = FakeStore()
+        solver_service = FakeSolverService()
+        engine = WorkflowEngine(store, solver_service=solver_service)
+        preferences = UserPreferences(submission_policy="review_required")
+        task = TaskRun.new(mode="single", title="Demo", items=[TaskItem.new(make_problem("p-1", "A"))], preferences=preferences)
+
+        engine.step_task(task, FakeClient())
+
+        request = solver_service.requests[-1]
+        self.assertTrue(request.material.statement.startswith("A + B"))
+        self.assertTrue(any("Sample Input" in example for example in request.material.examples))
 
 
 if __name__ == "__main__":

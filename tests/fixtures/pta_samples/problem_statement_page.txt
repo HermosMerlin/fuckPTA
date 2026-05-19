@@ -1,0 +1,17 @@
+Collect
+Submit
+A + B
+Read two integers A and B, and output their sum.
+Input Specification
+Each input file contains one test case with two integers.
+Output Specification
+For each test case, output A + B in one line.
+Constraints
+0 <= A, B <= 1000
+Sample Input
+1 2
+Sample Output
+3
+Note
+No extra spaces.
+Author DS Team

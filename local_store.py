@@ -134,17 +134,16 @@ class LocalStore:
         return AttemptRecord.from_dict(payload)
 
     def save_problem_set_cache(self, items: list[ProblemSetSummary]) -> None:
-        payload = {
-            "cached_at": items[0].cached_at if items else "",
-            "items": [asdict(item) for item in items],
-        }
-        self._write_json(self.cache_dir / "problem_sets.json", payload)
+        self.clear_problem_set_cache()
 
     def load_problem_set_cache(self) -> list[ProblemSetSummary]:
-        payload = self._read_json(self.cache_dir / "problem_sets.json", {})
-        if not isinstance(payload, dict):
-            return []
-        return [ProblemSetSummary.from_dict(item) for item in payload.get("items", []) if isinstance(item, dict)]
+        self.clear_problem_set_cache()
+        return []
+
+    def clear_problem_set_cache(self) -> None:
+        path = self.cache_dir / "problem_sets.json"
+        if path.exists():
+            path.unlink()
 
     def recent_logs(self, limit: int = 20) -> list[str]:
         path = self.logs_dir / "app.log"

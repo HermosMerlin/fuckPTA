@@ -23,6 +23,10 @@ class TaskStoreRepository:
     def save_problem_set_cache(self, items: list[ProblemSetSummary]) -> None:
         self.store.save_problem_set_cache(items)
 
+    def clear_problem_set_cache(self) -> None:
+        if hasattr(self.store, "clear_problem_set_cache"):
+            self.store.clear_problem_set_cache()
+
     def latest_unfinished_task(self) -> TaskRun | None:
         return self.store.latest_unfinished_task()
 

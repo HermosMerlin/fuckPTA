@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 
 def dataclass_to_dict(value: Any) -> Any:
@@ -14,6 +15,10 @@ def dataclass_to_dict(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: dataclass_to_dict(item) for key, item in value.items()}
     return value
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 @dataclass(slots=True)
@@ -113,6 +118,64 @@ class ProblemContent:
     content: str
     url: str
     raw_text: str
+
+
+@dataclass(slots=True)
+class PageLink:
+    text: str
+    href: str
+
+
+@dataclass(slots=True)
+class CapturedPageSnapshot:
+    page_kind: ClassVar[str] = "page"
+    target_url: str
+    final_url: str
+    title: str
+    captured_at: str = field(default_factory=now_iso)
+    html: str = ""
+    body_text: str = ""
+    links: list[PageLink] = field(default_factory=list)
+    html_path: str = ""
+    text_path: str = ""
+    screenshot_path: str = ""
+    json_path: str = ""
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ProblemSetPageSnapshot(CapturedPageSnapshot):
+    page_kind: ClassVar[str] = "problem_set"
+
+
+@dataclass(slots=True)
+class ProblemTableSnapshot(CapturedPageSnapshot):
+    page_kind: ClassVar[str] = "problem_table"
+
+
+@dataclass(slots=True)
+class ProblemTypePageSnapshot(CapturedPageSnapshot):
+    page_kind: ClassVar[str] = "problem_type"
+
+
+@dataclass(slots=True)
+class ProblemStatementSnapshot(CapturedPageSnapshot):
+    page_kind: ClassVar[str] = "problem_statement"
+
+
+@dataclass(slots=True)
+class SubmissionResultSnapshot(CapturedPageSnapshot):
+    page_kind: ClassVar[str] = "submission_result"
+    result_regions: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class SubmissionVerdict:
+    kind: str
+    raw_text: str
+    summary: str
+    matched_rules: list[str] = field(default_factory=list)
+    accepted: bool = False
 
 
 @dataclass(slots=True)

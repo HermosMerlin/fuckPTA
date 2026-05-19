@@ -27,6 +27,15 @@ class FakePtaService:
     def fetch_problems(self, set_id: str):
         return self.rows_by_set.get(set_id, [])
 
+    def collect_page_samples(self, set_id: str = "", problem_url: str = ""):
+        return {
+            "problem_sets": ["sample-1.json"],
+            "problem_types": [],
+            "problem_tables": ["sample-2.json"] if set_id else [],
+            "problem_statements": ["sample-3.json"] if problem_url else [],
+            "submission_results": [],
+        }
+
     def workflow_client(self):
         return object()
 
@@ -155,6 +164,14 @@ class QueueUseCaseTests(unittest.TestCase):
         self.assertIsInstance(plan, QueueExecutionPlan)
         self.assertEqual(plan.concurrency, 2)
         self.assertEqual(plan.event.message, "done")
+
+
+class PtaServiceSampleTests(unittest.TestCase):
+    def test_fake_service_exposes_sample_collection_shape(self) -> None:
+        samples = FakePtaService().collect_page_samples(set_id="set-1", problem_url="https://example.com/problem")
+        self.assertEqual(samples["problem_sets"], ["sample-1.json"])
+        self.assertEqual(samples["problem_tables"], ["sample-2.json"])
+        self.assertEqual(samples["problem_statements"], ["sample-3.json"])
 
 
 if __name__ == "__main__":

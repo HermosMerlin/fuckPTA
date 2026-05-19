@@ -138,6 +138,13 @@ class ReducerTests(unittest.TestCase):
         self.assertIn("browser", next_state.ui.notice_content.lower())
         self.assertFalse(commands)
 
+    def test_problem_set_refresh_failure_shows_notice(self) -> None:
+        state = AppState()
+        next_state, commands = reduce(state, action("problem_sets.refresh.failed", error="network down"))
+        self.assertEqual(next_state.modal_state, "notice")
+        self.assertIn("network down", next_state.ui.notice_content)
+        self.assertFalse(commands)
+
     def test_api_config_save_completed_updates_preferences_and_prompts_login(self) -> None:
         state = AppState()
         state.onboarding.active = True

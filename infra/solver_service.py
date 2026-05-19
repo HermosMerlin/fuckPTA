@@ -2,108 +2,79 @@
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 from domain.ai_models import ProblemMaterial, SolverRequest, SolverResponse
+from pta_parsing import ProblemStatementStructurer, normalize_text
 
 if TYPE_CHECKING:
     from ai_client import AISolver
 
 
 class ProblemMaterialBuilder:
-    NOISE_PATTERNS = (
-        r"^\s*(collect|favorite|back|submit)\s*$",
-        r"^\s*(code length limit|time limit|memory limit).*$",
-        r"^\s*(收藏|返回|提交)\s*$",
-        r"^\s*(代码长度限制|时间限制|内存限制).*$",
-        r"^\s*(author|source|unit test).*$",
-    )
-    CONSTRAINT_TOKENS = ("constraint", "constraints", "limit", "limits", "范围", "限制", "约束")
-    NOTE_TOKENS = ("note", "notes", "input", "output", "hint", "说明", "提示", "输入", "输出", "注意")
-    EXAMPLE_TOKENS = (
-        "sample input",
-        "sample output",
-        "example input",
-        "example output",
-        "样例输入",
-        "样例输出",
-        "输入样例",
-        "输出样例",
-    )
+    def __init__(self, structurer: ProblemStatementStructurer | None = None) -> None:
+        self.structurer = structurer or ProblemStatementStructurer()
 
     def build(self, *, title: str, content: str, raw_text: str = "") -> ProblemMaterial:
-        normalized = self._normalize(content or raw_text)
-        lines = [line.strip() for line in normalized.splitlines() if line.strip()]
-        filtered_lines = [line for line in lines if not self._looks_like_noise(line)]
+        normalized_content = normalize_text(content)
+        normalized_raw = normalize_text(raw_text or content)
+        primary_sections = self.structurer.split_sections(normalized_content or normalized_raw)
+        fallback_sections = self.structurer.split_sections(normalized_raw) if normalized_raw else {}
+        sections = self._merge_sections(primary_sections, fallback_sections)
 
-        constraints: list[str] = []
-        notes: list[str] = []
-        statement_lines: list[str] = []
-        examples: list[str] = []
-        example_buffer: list[str] = []
-        in_example = False
-
-        for line in filtered_lines:
-            lowered = line.lower()
-
-            if any(token in lowered for token in self.EXAMPLE_TOKENS):
-                if example_buffer:
-                    examples.append("\n".join(example_buffer))
-                    example_buffer = []
-                in_example = True
-                example_buffer.append(line)
-                continue
-
-            if in_example:
-                if self._looks_like_section_header(lowered) and example_buffer:
-                    examples.append("\n".join(example_buffer))
-                    example_buffer = []
-                    in_example = False
-                elif len(example_buffer) < 16:
-                    example_buffer.append(line)
-                    continue
-
-            if any(token in lowered for token in self.CONSTRAINT_TOKENS):
-                constraints.append(line)
-                statement_lines.append(line)
-                continue
-
-            if any(token in lowered for token in self.NOTE_TOKENS) and len(line) <= 200:
-                notes.append(line)
-
-            statement_lines.append(line)
-
-        if example_buffer:
-            examples.append("\n".join(example_buffer))
-
-        statement = "\n".join(statement_lines).strip() or self._normalize(raw_text)
+        statement = self._compose_statement(sections) or normalized_raw
+        notes = self._compose_notes(sections)
         return ProblemMaterial(
             title=title.strip(),
             statement=statement,
-            raw_text=self._normalize(raw_text),
-            constraints=self._dedupe(constraints),
-            examples=self._dedupe(examples),
+            raw_text=normalized_raw,
+            constraints=self._dedupe(sections.get("constraints", [])),
+            examples=self._dedupe(sections.get("examples", [])),
             notes=self._dedupe(notes),
         )
 
     @staticmethod
-    def _normalize(text: str) -> str:
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        return text.strip()
+    def _merge_sections(
+        primary: dict[str, list[str]],
+        fallback: dict[str, list[str]],
+    ) -> dict[str, list[str]]:
+        merged: dict[str, list[str]] = {}
+        for key in set(primary) | set(fallback):
+            primary_items = [item for item in primary.get(key, []) if item.strip()]
+            fallback_items = [item for item in fallback.get(key, []) if item.strip()]
+            merged[key] = primary_items or fallback_items
+            if primary_items and fallback_items and key in {"constraints", "examples", "notes"}:
+                merged[key] = primary_items + [item for item in fallback_items if item not in primary_items]
+        return merged
 
-    def _looks_like_noise(self, line: str) -> bool:
-        return any(re.match(pattern, line, flags=re.IGNORECASE) for pattern in self.NOISE_PATTERNS)
+    def _compose_statement(self, sections: dict[str, list[str]]) -> str:
+        blocks: list[str] = []
+        statement_block = normalize_text("\n".join(sections.get("statement", [])))
+        if statement_block:
+            blocks.append(statement_block)
 
-    def _looks_like_section_header(self, lowered: str) -> bool:
-        return any(token in lowered for token in self.CONSTRAINT_TOKENS + self.NOTE_TOKENS)
+        input_block = normalize_text("\n".join(sections.get("input", [])))
+        if input_block:
+            blocks.append(f"Input Specification\n{input_block}")
+
+        output_block = normalize_text("\n".join(sections.get("output", [])))
+        if output_block:
+            blocks.append(f"Output Specification\n{output_block}")
+        return normalize_text("\n\n".join(blocks))
+
+    def _compose_notes(self, sections: dict[str, list[str]]) -> list[str]:
+        notes = list(sections.get("notes", []))
+        for key in ("input", "output"):
+            block = normalize_text("\n".join(sections.get(key, [])))
+            if block:
+                notes.append(block)
+        return notes
 
     @staticmethod
     def _dedupe(items: list[str]) -> list[str]:
         ordered: list[str] = []
         for item in items:
-            clean = item.strip()
+            clean = normalize_text(item)
             if clean and clean not in ordered:
                 ordered.append(clean)
         return ordered

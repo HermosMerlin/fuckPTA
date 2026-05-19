@@ -19,6 +19,7 @@ from domain.ai_models import SolverRequest
 from infra.solver_service import SolverService
 from local_store import LocalStore
 from pta_models import ProblemRow, ProblemSetCandidate
+from pta_parsing import SubmissionResultNormalizer
 
 
 TERMINAL_ITEM_STATUSES = {
@@ -39,33 +40,12 @@ class WorkflowEvent:
 
 
 def classify_submission_result(text: str) -> SubmissionResult:
-    raw_text = (text or "").strip()
-    normalized = raw_text.lower()
-    kind = "unknown"
-    summary = raw_text or "未捕获到判题结果。"
-
-    keyword_groups = [
-        ("accepted", ["accepted", "通过", "正确", "满分"]),
-        ("compile_error", ["compile error", "编译错误", "编译失败"]),
-        ("runtime_error", ["runtime error", "运行时错误", "段错误", "segmentation"]),
-        ("time_limit", ["time limit exceeded", "超时", "tle"]),
-        ("format_error", ["presentation error", "格式错误", "输出格式"]),
-        ("wrong_answer", ["wrong answer", "答案错误", "部分正确", "未通过"]),
-    ]
-    for candidate_kind, keywords in keyword_groups:
-        if any(keyword in normalized for keyword in keywords):
-            kind = candidate_kind
-            break
-
-    accepted = kind == "accepted"
-    if not raw_text:
-        summary = "提交已发送，但未捕获到判题结果文本。"
-
+    verdict = SubmissionResultNormalizer().normalize(text)
     return SubmissionResult(
-        kind=kind,
-        raw_text=raw_text,
-        summary=summary,
-        accepted=accepted,
+        kind=verdict.kind,
+        raw_text=verdict.raw_text,
+        summary=verdict.summary,
+        accepted=verdict.accepted,
     )
 
 
@@ -429,17 +409,8 @@ class WorkflowEngine:
         self._ensure_problem_content(task, item, client)
         attempts = self.store.load_attempts(task.task_id, item.item_id)
         previous_attempt = attempts[-1] if attempts else None
-        previous_feedback = (
-            previous_attempt.submission_result.raw_text
-            if previous_attempt and previous_attempt.submission_result
-            else ""
-        )
-        history = self._summarize_history(
-            [
-                f"v{attempt.version}: {attempt.submission_result.kind if attempt.submission_result else 'generated'}"
-                for attempt in attempts
-            ]
-        )
+        previous_feedback = self._latest_feedback(previous_attempt)
+        history = self._summarize_attempt_history(attempts)
         request = SolverRequest(
             title=item.problem.title,
             material=self._solver_service().build_problem_material(
@@ -449,9 +420,9 @@ class WorkflowEngine:
             ),
             solver_mode=task.preferences.solver_mode,
             solver_profile=task.preferences.solver_profile,
-            previous_code=previous_attempt.code if previous_feedback else "",
+            previous_code=previous_attempt.code if previous_attempt and previous_feedback else "",
             judge_feedback=previous_feedback,
-            edit_summary=previous_attempt.edit_summary if previous_attempt else "",
+            edit_summary=self._latest_edit_summary(previous_attempt),
             attempt_index=item.attempt_count + 1,
             attempt_history=history,
             require_no_comments=True,
@@ -481,14 +452,52 @@ class WorkflowEngine:
         items = [item.strip() for item in history if item and item.strip()]
         return items[-limit:]
 
+    def _summarize_attempt_history(self, attempts: Iterable[AttemptRecord], limit: int = 5) -> list[str]:
+        history: list[str] = []
+        for attempt in attempts:
+            verdict = attempt.submission_result.kind if attempt.submission_result else "generated"
+            manual = "manual" if attempt.manually_edited else "ai"
+            feedback = self._truncate_feedback(
+                attempt.submission_result.raw_text if attempt.submission_result else attempt.judge_feedback
+            )
+            summary = f"v{attempt.version}: verdict={verdict}; edited={manual}"
+            if feedback:
+                summary += f"; feedback={feedback}"
+            history.append(summary)
+        return self._summarize_history(history, limit=limit)
+
+    @staticmethod
+    def _latest_feedback(attempt: AttemptRecord | None) -> str:
+        if attempt is None:
+            return ""
+        if attempt.submission_result and attempt.submission_result.raw_text.strip():
+            return attempt.submission_result.raw_text.strip()
+        return attempt.judge_feedback.strip()
+
+    @staticmethod
+    def _latest_edit_summary(attempt: AttemptRecord | None) -> str:
+        if attempt is None:
+            return ""
+        summary = attempt.edit_summary.strip()
+        if summary:
+            return summary
+        if attempt.manually_edited:
+            return "User edited the previous attempt before retry."
+        return ""
+
+    @staticmethod
+    def _truncate_feedback(text: str, limit: int = 120) -> str:
+        compact = " ".join((text or "").split())
+        if len(compact) <= limit:
+            return compact
+        return compact[: limit - 3] + "..."
+
     def _solver_service(self) -> SolverService:
         if self.solver_service is None:
             self.solver_service = SolverService(solver=self.solver)
         return self.solver_service
 
     def _ensure_problem_content(self, task: TaskRun, item: TaskItem, client) -> None:
-        if item.problem.content_snapshot.strip():
-            return
         self._ensure_problem_page(task, item, client)
         problem = client.get_problem_content()
         item.problem.title = problem.title or item.problem.title
@@ -508,8 +517,8 @@ class WorkflowEngine:
             client.click_problem_row(item.problem.row_index)
             problem = client.get_problem_content()
             item.problem.url = problem.url
-            item.problem.content_snapshot = item.problem.content_snapshot or problem.content
-            item.problem.raw_content_snapshot = item.problem.raw_content_snapshot or problem.raw_text
+            item.problem.content_snapshot = problem.content
+            item.problem.raw_content_snapshot = problem.raw_text
             item.touch()
             self.store.save_task(task)
 

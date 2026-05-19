@@ -251,7 +251,7 @@ class AppShell(App[None]):
         self.queue_usecase = QueueUseCase(self.workflow, self.pta_service)
         self.runner = BackgroundRunner()
 
-        cached_sets = self.repo.load_problem_set_cache()
+        self.repo.clear_problem_set_cache()
         current_task = self.repo.latest_unfinished_task() or self.repo.latest_task()
         if current_task and current_task.status == "running":
             current_task = self.workflow.pause_task(current_task)
@@ -259,10 +259,10 @@ class AppShell(App[None]):
         self.state = AppState()
         self.state.preferences = preferences
         self.state.sync_onboarding_preferences()
-        self.state.data.problem_sets = list(cached_sets)
+        self.state.data.problem_sets = []
         self.state.data.recent_tasks = self.repo.list_tasks(limit=40)
         self.state.queue.current_task = current_task
-        self.state.current_problem_set_id = cached_sets[0].problem_set_id if cached_sets else ""
+        self.state.current_problem_set_id = ""
         self.state.health = HealthState(
             pta_session_state="checking",
             api_state="checking",
@@ -319,6 +319,7 @@ class AppShell(App[None]):
         self.dispatcher.dispatch(action("bootstrap.requested"))
 
     def on_unmount(self) -> None:
+        self.repo.clear_problem_set_cache()
         self.pta_service.close()
 
     def _handle_command(self, command: object) -> None:
@@ -423,7 +424,6 @@ class AppShell(App[None]):
             problem_sets = self.problem_set_usecase.refresh_problem_sets()
         except Exception as exc:
             return action("problem_sets.refresh.failed", error=str(exc))
-        self.repo.save_problem_set_cache(problem_sets)
         current_problem_set_id = return_set_id
         available_ids = {item.problem_set_id for item in problem_sets}
         if current_problem_set_id not in available_ids:

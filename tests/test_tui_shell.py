@@ -18,6 +18,7 @@ class FakeStore:
     def __init__(self, problem_sets: list[ProblemSetSummary] | None = None, task: TaskRun | None = None) -> None:
         self.problem_sets = problem_sets or []
         self.task = task
+        self.problem_set_cache_cleared = False
 
     def load_preferences(self) -> UserPreferences:
         return UserPreferences()
@@ -39,6 +40,10 @@ class FakeStore:
 
     def save_problem_set_cache(self, items: list[ProblemSetSummary]) -> None:
         self.problem_sets = list(items)
+
+    def clear_problem_set_cache(self) -> None:
+        self.problem_sets = []
+        self.problem_set_cache_cleared = True
 
     def save_task(self, task: TaskRun) -> TaskRun:
         self.task = task
@@ -186,6 +191,16 @@ if TEXTUAL_AVAILABLE:
 
                 app.dispatcher.dispatch(action("modal.close"))
                 self.assertIsNone(app.state.modal_state)
+
+        async def test_startup_does_not_restore_problem_sets_from_cache(self) -> None:
+            store = FakeStore(problem_sets=[make_problem_set("set-1", "One")])
+            app = self.build_app(store)
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                self.assertTrue(store.problem_set_cache_cleared)
+                self.assertEqual(app.state.data.problem_sets, [])
+                self.assertEqual(app.state.current_problem_set_id, "")
 
         async def test_selection_prepare_queue_and_open_attempts(self) -> None:
             store = FakeStore(problem_sets=[make_problem_set("set-1", "One")])

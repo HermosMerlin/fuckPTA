@@ -66,6 +66,13 @@ class PtaService:
         except Exception as exc:
             raise PtaServiceError(f"Failed to load problems for set {set_id}: {exc}") from exc
 
+    def collect_page_samples(self, set_id: str = "", problem_url: str = "") -> dict[str, list[str]]:
+        client = self._ensure_authenticated_client()
+        try:
+            return client.collect_page_samples(set_id=set_id, problem_url=problem_url)
+        except Exception as exc:
+            raise PtaServiceError(f"Failed to collect PTA page samples: {exc}") from exc
+
     def workflow_client(self) -> PTAClient:
         return self._ensure_authenticated_client()
 

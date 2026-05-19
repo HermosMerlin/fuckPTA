@@ -172,6 +172,26 @@ def do_inspect_active() -> None:
         print(f"[!] Active page inspection failed: {exc}")
 
 
+def do_collect_samples() -> None:
+    PTAClient = _load_pta_client_class()
+    set_id = sys.argv[2].strip() if len(sys.argv) > 2 else ""
+    problem_url = sys.argv[3].strip() if len(sys.argv) > 3 else ""
+    try:
+        with PTAClient() as client:
+            print("[*] Restoring PTA session...")
+            if not client.ensure_authenticated_session():
+                print("[!] PTA session is not available.")
+                return
+            samples = client.collect_page_samples(set_id=set_id, problem_url=problem_url)
+            print("[*] PTA page samples captured.")
+            for key, paths in samples.items():
+                print(f"  {key}: {len(paths)}")
+                for path in paths:
+                    print(f"    - {path}")
+    except Exception as exc:
+        print(f"[!] PTA sample collection failed: {exc}")
+
+
 def do_reset() -> None:
     cfg = _load_config()
     data_dir = Path(cfg.describe_storage())
@@ -190,7 +210,7 @@ def do_reset() -> None:
 
 def main() -> None:
     configure_stdio()
-    commands = {"setup", "run", "config", "doctor", "inspect-active", "reset"}
+    commands = {"setup", "run", "config", "doctor", "inspect-active", "collect-samples", "reset"}
     command = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in commands else "run"
 
     if command == "setup":
@@ -201,6 +221,8 @@ def main() -> None:
         do_doctor()
     elif command == "inspect-active":
         do_inspect_active()
+    elif command == "collect-samples":
+        do_collect_samples()
     elif command == "reset":
         do_reset()
     else:

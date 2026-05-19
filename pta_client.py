@@ -11,17 +11,25 @@ from playwright.sync_api import BrowserContext, ElementHandle, Page, sync_playwr
 
 import config
 from pta_diagnostics import DiagnosticRecorder
+from pta_parsing import PTAPageParser
 from pta_models import (
     AuthAttemptReport,
     BrowserLaunchPlan,
+    PageLink,
     PageIdentity,
     PageInspectionResult,
     ProblemContent,
     ProblemRow,
+    ProblemSetPageSnapshot,
     ProblemSetCandidate,
     ProblemSetScanRecord,
+    ProblemStatementSnapshot,
+    ProblemTableSnapshot,
+    ProblemTypePageSnapshot,
     ProblemTypeOption,
+    SubmissionResultSnapshot,
     dataclass_to_dict,
+    now_iso,
 )
 
 
@@ -35,6 +43,7 @@ class PTAClient:
         self.manual_login_plan: BrowserLaunchPlan | None = None
         self.last_auth_report: AuthAttemptReport | None = None
         self.diagnostics = DiagnosticRecorder(config.describe_storage())
+        self.parser = PTAPageParser()
 
     def __enter__(self) -> "PTAClient":
         self.start()
@@ -211,26 +220,29 @@ class PTAClient:
             if source_url.endswith("/problem-sets/dashboard") and active_page_candidates:
                 break
 
-            identity = self.inspect_identity(source_url, wait=2000)
+            snapshot = self.capture_problem_set_page(source_url, wait=2000)
+            identity = self._capture_identity(source_url)
             notes: list[str] = []
+            current_page_sets = self.parser.parse_problem_set_candidates(snapshot)
             if not identity.looks_authenticated():
-                notes.append("页面未呈现可用登录态")
+                notes.append("page does not look authenticated")
                 scan_records.append(
                     ProblemSetScanRecord(
                         page=source_url,
                         final_url=identity.final_url,
                         title=identity.title,
                         identity=identity,
+                        problem_sets=current_page_sets,
+                        intermediate_links=[link.href for link in snapshot.links],
                         notes=notes,
                     )
                 )
                 continue
 
-            current_page_sets = self._collect_problem_sets_from_current_page(source_url)
             if source_url.endswith("/problem-sets/active"):
                 active_page_candidates = list(current_page_sets)
                 if current_page_sets:
-                    notes.append("已在进行中题集页找到结果，停止继续扩大搜索范围")
+                    notes.append("active page already yielded problem-set candidates")
 
             scan_records.append(
                 ProblemSetScanRecord(
@@ -239,11 +251,11 @@ class PTAClient:
                     title=identity.title,
                     identity=identity,
                     problem_sets=current_page_sets,
-                    intermediate_links=[],
+                    intermediate_links=[link.href for link in snapshot.links],
                     notes=notes,
                 )
             )
-            print(f"[*] 题集扫描：{source_url} -> 发现 {len(current_page_sets)} 个候选题集")
+            print(f"[*] problem set scan: {source_url} -> {len(current_page_sets)} candidate(s)")
 
             for item in current_page_sets:
                 if item.id in seen_problem_sets:
@@ -266,38 +278,123 @@ class PTAClient:
 
     def inspect_problem_set_page(self, path: str = "/problem-sets/active") -> PageInspectionResult:
         target_url = path if path.startswith("http") else f"{config.PTA_BASE_URL}{path}"
-        identity = self.inspect_identity(target_url, wait=2500)
-
-        slug = self._slugify_path(urlparse(target_url).path or "page")
-        paths = self.diagnostics.build_inspection_paths(slug)
-        html = self.page.content()
-        body_text = self.page.inner_text("body")
-        self.diagnostics.write_text(paths["html"], html)
-        self.diagnostics.write_text(paths["text"], body_text)
-        self.page.screenshot(path=str(paths["screenshot"]), full_page=True)
-
-        links = self._collect_all_links()
+        snapshot = self.capture_problem_set_page(target_url, wait=2500)
+        identity = self._capture_identity(target_url)
+        candidates = self.parser.parse_problem_set_candidates(snapshot)
         result = PageInspectionResult(
             target_url=target_url,
             final_url=identity.final_url,
             title=identity.title,
             identity=identity,
-            problem_set_candidates=self._collect_problem_sets_from_current_page(target_url),
-            all_links=links,
-            html_path=str(paths["html"]),
-            text_path=str(paths["text"]),
-            screenshot_path=str(paths["screenshot"]),
-            json_path=str(paths["json"]),
+            problem_set_candidates=candidates,
+            all_links=[{"text": link.text, "href": link.href} for link in snapshot.links],
+            html_path=snapshot.html_path,
+            text_path=snapshot.text_path,
+            screenshot_path=snapshot.screenshot_path,
+            json_path=snapshot.json_path,
         )
-        self.diagnostics.write_text(
-            paths["json"],
-            json.dumps(dataclass_to_dict(result), ensure_ascii=False, indent=2),
-        )
+        self.diagnostics.write_json_path(snapshot.json_path, result)
         return result
+
+    def capture_problem_set_page(self, path: str = "/problem-sets/active", wait: int = 2500) -> ProblemSetPageSnapshot:
+        target_url = path if path.startswith("http") else f"{config.PTA_BASE_URL}{path}"
+        self.goto(target_url, wait=wait)
+        slug = self._slugify_path(urlparse(target_url).path or "problem_set")
+        return self._capture_current_snapshot(
+            ProblemSetPageSnapshot,
+            target_url=target_url,
+            slug=slug,
+        )
+
+    def capture_problem_type_page(self) -> ProblemTypePageSnapshot:
+        slug = self._slugify_path(urlparse(self.page.url).path or "problem_type")
+        return self._capture_current_snapshot(
+            ProblemTypePageSnapshot,
+            target_url=self.page.url,
+            slug=f"{slug}_types",
+        )
+
+    def capture_problem_table_page(self, set_id: str = "") -> ProblemTableSnapshot:
+        slug_source = set_id or urlparse(self.page.url).path or "problem_table"
+        slug = self._slugify_path(slug_source)
+        return self._capture_current_snapshot(
+            ProblemTableSnapshot,
+            target_url=self.page.url,
+            slug=f"{slug}_table",
+        )
+
+    def capture_problem_statement_page(self, url: str = "") -> ProblemStatementSnapshot:
+        target_url = url or self.page.url
+        slug_source = urlparse(target_url).path or "problem"
+        slug = self._slugify_path(slug_source)
+        return self._capture_current_snapshot(
+            ProblemStatementSnapshot,
+            target_url=target_url,
+            slug=f"{slug}_statement",
+        )
+
+    def capture_submission_result_snapshot(self) -> SubmissionResultSnapshot:
+        slug = self._slugify_path(urlparse(self.page.url).path or "submission_result")
+        snapshot = self._capture_current_snapshot(
+            SubmissionResultSnapshot,
+            target_url=self.page.url,
+            slug=f"{slug}_result",
+        )
+        snapshot.result_regions = self.parser.extract_submission_result_regions(snapshot)
+        self.diagnostics.write_json_path(snapshot.json_path, self._snapshot_summary(snapshot))
+        return snapshot
+
+    def collect_page_samples(self, set_id: str = "", problem_url: str = "") -> dict[str, list[str]]:
+        samples: dict[str, list[str]] = {
+            "problem_sets": [],
+            "problem_types": [],
+            "problem_tables": [],
+            "problem_statements": [],
+            "submission_results": [],
+        }
+        for source_url in (
+            f"{config.PTA_BASE_URL}/problem-sets/active",
+            f"{config.PTA_BASE_URL}/problem-sets/dashboard",
+            f"{config.PTA_BASE_URL}/course-class",
+        ):
+            snapshot = self.capture_problem_set_page(source_url, wait=2000)
+            samples["problem_sets"].append(snapshot.json_path)
+
+        if set_id:
+            self.enter_problem_set_answering(set_id)
+            type_snapshot = self.capture_problem_type_page()
+            samples["problem_types"].append(type_snapshot.json_path)
+            self.goto_preferred_problem_type()
+            table_snapshot = self.capture_problem_table_page(set_id)
+            samples["problem_tables"].append(table_snapshot.json_path)
+
+        if problem_url:
+            self.open_problem_url(problem_url)
+            statement_snapshot = self.capture_problem_statement_page(problem_url)
+            samples["problem_statements"].append(statement_snapshot.json_path)
+            result_snapshot = self.capture_submission_result_snapshot()
+            if result_snapshot.result_regions:
+                samples["submission_results"].append(result_snapshot.json_path)
+
+        return samples
 
     def enter_problem_set(self, set_id: str) -> None:
         self.goto(f"{config.PTA_BASE_URL}/problem-sets/{set_id}", wait=1500)
         print(f"[*] 已进入题集：{set_id}")
+
+    def enter_problem_set_answering(self, set_id: str) -> None:
+        self.enter_problem_set(set_id)
+        start_button = (
+            self.page.query_selector("button.pc-button.px-4.h-8.cursor-pointer")
+            or self.page.query_selector("button[type='button']")
+        )
+        if not start_button:
+            return
+        try:
+            start_button.click()
+        except Exception:
+            self.page.evaluate("(button) => button.click()", start_button)
+        self.page.wait_for_timeout(2000)
 
     def current_browser_mode(self) -> str:
         return self.active_plan.label if self.active_plan else "disconnected"
@@ -315,18 +412,11 @@ class PTAClient:
     def list_problems_for_set(self, set_id: str) -> list[ProblemRow]:
         self.enter_problem_set(set_id)
         self.goto_preferred_problem_type()
-        return self.list_problems_in_table()
+        return self.list_problems_in_table(set_id)
 
     def list_problem_types(self) -> list[ProblemTypeOption]:
-        problem_types: list[ProblemTypeOption] = []
-        for tab in self.page.query_selector_all('a[href*="/exam/problems/type/"]'):
-            href = tab.get_attribute("href") or ""
-            text_node = tab.query_selector('[class*="text-raw"]')
-            text = text_node.inner_text().strip() if text_node else tab.inner_text().strip()
-            clean_name = text.split("\n")[0].strip() if text else ""
-            if clean_name and "/type/" in href:
-                problem_types.append(ProblemTypeOption(name=clean_name, url=href))
-        return problem_types
+        snapshot = self.capture_problem_type_page()
+        return self.parser.parse_problem_type_options(snapshot)
 
     def goto_problem_type(self, type_url: str) -> None:
         if not type_url.startswith("http"):
@@ -344,45 +434,13 @@ class PTAClient:
         if target:
             self.goto_problem_type(target.url)
 
-    def list_problems_in_table(self) -> list[ProblemRow]:
+    def list_problems_in_table(self, set_id: str = "") -> list[ProblemRow]:
         try:
             self.page.wait_for_selector("table.DataTable_PaQds", timeout=5000)
         except Exception:
             pass
-
-        rows = self.page.query_selector_all("table.DataTable_PaQds tbody tr")
-        if not rows:
-            rows = self.page.query_selector_all("table tbody tr")
-
-        problems: list[ProblemRow] = []
-        for row_index, row in enumerate(rows):
-            cells = row.query_selector_all("td")
-            if len(cells) < 4:
-                continue
-
-            row_text = row.inner_text().strip()
-            label = cells[1].inner_text().strip()
-            title_link = cells[2].query_selector("a")
-            title = title_link.inner_text().strip() if title_link else cells[2].inner_text().strip()
-            problem_url = self._normalize_site_url((title_link.get_attribute("href") or "").strip()) if title_link else ""
-            status_text = " | ".join(
-                cell.inner_text().strip().replace("\n", " ")
-                for cell in cells
-                if cell.inner_text().strip()
-            )
-            if label and title and ("-" in label or len(title) > 1):
-                problems.append(
-                    ProblemRow(
-                        label=label,
-                        title=title,
-                        row_index=row_index,
-                        url=problem_url,
-                        status_text=status_text[:240] or row_text[:240],
-                        accepted=self._text_looks_accepted(row_text),
-                    )
-                )
-
-        return problems
+        snapshot = self.capture_problem_table_page(set_id)
+        return self.parser.parse_problem_rows(snapshot)
 
     def click_problem_row(self, row_index: int) -> None:
         rows = self.page.query_selector_all("table.DataTable_PaQds tbody tr")
@@ -407,38 +465,8 @@ class PTAClient:
         print("[*] 题目已打开。")
 
     def get_problem_content(self) -> ProblemContent:
-        full_text = self.page.inner_text("body")
-        title = ""
-        content = ""
-
-        for selector in ["h1", '[class*="title"]', ".ant-typography"]:
-            element = self.page.query_selector(selector)
-            if not element:
-                continue
-            text = element.inner_text().strip()
-            if text and 3 < len(text) < 200:
-                title = text
-                break
-
-        for selector in [
-            ".render-markdown",
-            ".markdown-body",
-            '[class*="problem"][class*="desc"]',
-            '[class*="description"]',
-            "article",
-        ]:
-            element = self.page.query_selector(selector)
-            if not element:
-                continue
-            text = element.inner_text().strip()
-            if text and len(text) > 20:
-                content = text
-                break
-
-        if not content:
-            content = full_text
-
-        return ProblemContent(title=title, content=content, url=self.page.url, raw_text=full_text)
+        snapshot = self.capture_problem_statement_page(self.page.url)
+        return self.parser.parse_problem_content(snapshot)
 
     def find_code_editor_and_fill(self, code: str) -> bool:
         for editor in self.page.query_selector_all(".cm-editor"):
@@ -489,19 +517,11 @@ class PTAClient:
     def get_submit_result(self) -> str:
         time.sleep(1)
         for _ in range(5):
-            for selector in [
-                '[class*="result"]',
-                '[class*="judge"]',
-                ".ant-message",
-                '[class*="submission"]',
-                '[class*="status"]',
-            ]:
-                element = self.page.query_selector(selector)
-                if not element:
-                    continue
-                text = element.inner_text().strip()
-                if text:
-                    return text
+            snapshot = self.capture_submission_result_snapshot()
+            if snapshot.result_regions:
+                return "\n".join(snapshot.result_regions)
+            if snapshot.body_text.strip():
+                return snapshot.body_text.strip()
             time.sleep(1)
         return ""
 
@@ -706,164 +726,25 @@ class PTAClient:
         )
 
     def _collect_problem_sets_from_current_page(self, source_url: str) -> list[ProblemSetCandidate]:
-        candidates: dict[str, ProblemSetCandidate] = {}
-        selectors = [
-            ("menu", ['nav a[href], aside a[href], [role="menu"] a[href], [class*="menu"] a[href]']),
-            ("page", ['a[href], [data-href]']),
-        ]
-
-        order = 0
-        for origin, selector_group in selectors:
-            for selector in selector_group:
-                for item in self.page.query_selector_all(selector):
-                    candidate = self._extract_problem_set_candidate(item, source_url, origin, order)
-                    order += 1
-                    if not candidate:
-                        continue
-                    existing = candidates.get(candidate.id)
-                    if existing and (existing.score > candidate.score or existing.order <= candidate.order):
-                        continue
-                    candidates[candidate.id] = candidate
-
-        return sorted(candidates.values(), key=lambda item: (-item.score, item.order, item.name))
-
-    def _extract_problem_set_candidate(
-        self,
-        item: ElementHandle,
-        source_url: str,
-        origin: str,
-        order: int,
-    ) -> ProblemSetCandidate | None:
-        href = self._normalize_site_url(
-            (item.get_attribute("href") or item.get_attribute("data-href") or "").strip()
+        snapshot = self._capture_current_snapshot(
+            ProblemSetPageSnapshot,
+            target_url=source_url,
+            slug=self._slugify_path(urlparse(source_url).path or "problem_set"),
+            persist=False,
         )
-        if "/problem-sets/" not in href:
-            return None
+        return self.parser.parse_problem_set_candidates(snapshot)
 
-        problem_set_id = href.split("/problem-sets/")[1].split("/")[0].split("?")[0]
-        if problem_set_id in {"", "dashboard", "active", "all"}:
-            return None
+    def _collect_all_links(self) -> list[dict[str, str]]:
+        return [{"text": link.text, "href": link.href} for link in self._collect_page_links()]
 
-        text = item.inner_text().strip() or (item.get_attribute("title") or item.get_attribute("aria-label") or "").strip()
-        name = text.replace("\n", " ").strip()
-        if not name:
-            return None
-
-        context_text = self._read_candidate_context(item)
-        score = self._score_problem_set_candidate(name, href, source_url, origin, context_text)
-        metadata = self._derive_problem_set_metadata(name, context_text, source_url)
-        return ProblemSetCandidate(
-            id=problem_set_id,
-            name=name,
-            url=href,
-            source=source_url,
-            origin=origin,
-            score=score,
-            order=order,
-            context=context_text[:160],
-            course_name=metadata["course_name"],
-            teacher_name=metadata["teacher_name"],
-            deadline=metadata["deadline"],
-            problem_count=metadata["problem_count"],
-            status=metadata["status"],
-        )
-
-    def _read_candidate_context(self, item: ElementHandle) -> str:
+    def _safe_page_title(self) -> str:
         try:
-            return str(
-                item.evaluate(
-                    """
-                    (element) => {
-                      const container = element.closest(
-                        'nav, aside, [role="menu"], [class*="menu"], [class*="nav"], [class*="sidebar"], [class*="drawer"], [class*="course"], [class*="class"]'
-                      );
-                      return container ? (container.innerText || "") : "";
-                    }
-                    """
-                )
-            ).strip()
+            return self.page.title()
         except Exception:
             return ""
 
-    def _score_problem_set_candidate(
-        self,
-        name: str,
-        href: str,
-        source_url: str,
-        origin: str,
-        context_text: str,
-    ) -> int:
-        score = 0
-        source_path = urlparse(source_url).path
-        haystack = " ".join([name, href, context_text]).lower()
-
-        if source_path.startswith("/problem-sets/active"):
-            score += 80
-        elif source_path.startswith("/course-class"):
-            score += 35
-        elif source_path.startswith("/problem-sets/dashboard"):
-            score += 20
-        elif source_path.startswith("/dashboard"):
-            score += 15
-        elif source_path.startswith("/home/"):
-            score += 10
-
-        if origin == "menu":
-            score += 30
-
-        positive_keywords = ["作业", "课程", "班级", "课堂", "教学班", "考试", "练习", "实验", "assignment", "course", "class", "exam"]
-        negative_keywords = ["题集广场", "推荐", "公开", "全部题集", "all problem sets", "recommend"]
-        if any(keyword in haystack for keyword in positive_keywords):
-            score += 20
-        if any(keyword in haystack for keyword in negative_keywords):
-            score -= 20
-        return score
-
-    def _derive_problem_set_metadata(
-        self,
-        name: str,
-        context_text: str,
-        source_url: str,
-    ) -> dict[str, str | int | None]:
-        compact = " ".join((context_text or "").split())
-        deadline_match = re.search(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2})?)", compact)
-        problem_count_match = re.search(r"(\d+)\s*(?:题|道题|problems?)", compact, re.IGNORECASE)
-        status = "active" if "/problem-sets/active" in source_url else "history"
-        if any(keyword in compact.lower() for keyword in ["截止", "due", "deadline"]):
-            status = "due"
-        course_name = ""
-        teacher_name = ""
-        parts = [part.strip() for part in re.split(r"[|/>\-]+", compact) if part.strip()]
-        if parts:
-            course_name = parts[0][:80]
-        if len(parts) > 1:
-            teacher_name = parts[1][:80]
-        if not course_name:
-            course_name = name[:80]
-        return {
-            "course_name": course_name,
-            "teacher_name": teacher_name,
-            "deadline": deadline_match.group(1) if deadline_match else "",
-            "problem_count": int(problem_count_match.group(1)) if problem_count_match else None,
-            "status": status,
-        }
-
-    @staticmethod
-    def _text_looks_accepted(text: str) -> bool:
-        lower = text.lower()
-        return any(
-            keyword in lower
-            for keyword in [
-                "accepted",
-                "通过",
-                "正确",
-                "满分",
-                "100",
-            ]
-        )
-
-    def _collect_all_links(self) -> list[dict[str, str]]:
-        links: list[dict[str, str]] = []
+    def _collect_page_links(self) -> list[PageLink]:
+        links: list[PageLink] = []
         for item in self.page.query_selector_all("a[href], [data-href]"):
             href = self._normalize_site_url(
                 (item.get_attribute("href") or item.get_attribute("data-href") or "").strip()
@@ -871,14 +752,58 @@ class PTAClient:
             text = item.inner_text().strip() or (item.get_attribute("title") or item.get_attribute("aria-label") or "").strip()
             if not href and not text:
                 continue
-            links.append({"text": text.replace("\n", " ").strip()[:200], "href": href})
+            links.append(PageLink(text=text.replace("\n", " ").strip()[:200], href=href))
         return links
 
-    def _safe_page_title(self) -> str:
-        try:
-            return self.page.title()
-        except Exception:
-            return ""
+    def _capture_current_snapshot(
+        self,
+        snapshot_type,
+        *,
+        target_url: str,
+        slug: str,
+        persist: bool = True,
+    ):
+        captured_at = now_iso()
+        html = self.page.content()
+        body_text = self.page.inner_text("body")
+        links = self._collect_page_links()
+        paths: dict[str, str] = {"html": "", "text": "", "json": "", "screenshot": ""}
+        if persist:
+            page_kind = getattr(snapshot_type, "page_kind", snapshot_type.__name__)
+            sample_paths = self.diagnostics.build_sample_paths(page_kind, slug, captured_at)
+            self.diagnostics.write_text(sample_paths["html"], html)
+            self.diagnostics.write_text(sample_paths["text"], body_text)
+            self.page.screenshot(path=str(sample_paths["screenshot"]), full_page=True)
+            paths = {
+                "html": str(sample_paths["html"]),
+                "text": str(sample_paths["text"]),
+                "json": str(sample_paths["json"]),
+                "screenshot": str(sample_paths["screenshot"]),
+            }
+
+        snapshot = snapshot_type(
+            target_url=target_url,
+            final_url=self.page.url,
+            title=self._safe_page_title(),
+            captured_at=captured_at,
+            html=html,
+            body_text=body_text,
+            links=links,
+            html_path=paths["html"],
+            text_path=paths["text"],
+            screenshot_path=paths["screenshot"],
+            json_path=paths["json"],
+        )
+        if persist and snapshot.json_path:
+            self.diagnostics.write_json_path(snapshot.json_path, self._snapshot_summary(snapshot))
+        return snapshot
+
+    def _snapshot_summary(self, snapshot) -> dict:
+        payload = dataclass_to_dict(snapshot)
+        payload.pop("html", None)
+        payload["body_preview"] = snapshot.body_text[:500]
+        payload["link_count"] = len(snapshot.links)
+        return payload
 
     @staticmethod
     def _normalize_site_url(href: str) -> str:

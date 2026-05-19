@@ -137,6 +137,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.health.pta_session_state = "readable"
         next_state.health.pta_message = "problem sets refreshed"
         next_state.errors.refresh_error = ""
+        next_state.ui.notice_content = ""
+        next_state.modal_state = ModalState.NONE
+        next_state.ui.modal_payload = {}
         next_state.loading_problem_set_id = ""
         next_state.onboarding.active = False
         next_state.onboarding.step = OnboardingStep.DONE
@@ -155,11 +158,15 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "problem_sets.refresh.failed":
         error = str(payload["error"])
-        next_state.health.pta_session_state = "unreadable"
         next_state.health.pta_message = error
         next_state.errors.refresh_error = error
         next_state.errors.last_user_visible_error = error
         next_state.message = f"Refresh failed: {error}"
+        _open_notice(
+            next_state,
+            title="Problem Set Refresh Failed",
+            body=f"Failed to refresh problem sets.\n\n{error}",
+        )
         return next_state, commands
 
     if action.type == "problem_set.load.completed":
