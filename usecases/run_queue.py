@@ -7,6 +7,7 @@ from typing import Callable
 
 from app_models import ProblemSetSummary, ProblemSummary, TaskRun, UserPreferences
 from domain.models import SelectionSnapshot
+from domain.presentation import AttemptListSnapshot, QueueSnapshot, build_attempt_list_snapshot, build_queue_snapshot
 from infra.pta_service import PtaService
 from workflow import WorkflowEngine, WorkflowEvent
 
@@ -115,3 +116,23 @@ class QueueUseCase:
     def submit_current(self, task: TaskRun) -> WorkflowEvent:
         client = self.pta_service.workflow_client()
         return self.workflow.submit_current(task, client)
+
+    def pause_run(self, task: TaskRun) -> QueueSnapshot:
+        paused = self.workflow.pause_task(task)
+        return self.get_queue_snapshot(paused, lifecycle="paused", last_message=paused.last_user_message)
+
+    def cancel_run(self, task: TaskRun, reason: str = "用户取消了剩余任务。") -> WorkflowEvent:
+        return self.workflow.cancel_remaining(task, reason=reason)
+
+    def get_queue_snapshot(
+        self,
+        task: TaskRun,
+        lifecycle: str | None = None,
+        last_message: str = "",
+    ) -> QueueSnapshot:
+        return build_queue_snapshot(task, lifecycle=lifecycle, last_message=last_message)
+
+    def get_current_attempts(self, task: TaskRun) -> AttemptListSnapshot:
+        item = task.current_item()
+        attempts = self.workflow.load_attempts_for_item(task, item)
+        return build_attempt_list_snapshot(task, item, attempts)

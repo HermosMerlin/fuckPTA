@@ -6,6 +6,7 @@ from copy import deepcopy
 
 from app_models import UserPreferences
 from domain.enums import ModalState, OnboardingStep, ProblemSetLoadState, QueueLifecycle, ScreenMode
+from domain.presentation import ApiHealth, BrowserHealth, HealthSnapshot, PtaHealth, RuntimeHealth
 
 from .actions import Action
 from .commands import (
@@ -21,7 +22,7 @@ from .commands import (
     StartQueueRunCommand,
     SubmitCurrentAttemptCommand,
 )
-from .state import AppState, QUEUE_IDLE, QUEUE_PAUSED, QUEUE_PAUSE_REQUESTED, QUEUE_RUNNING
+from .state import AppState, HealthState, QUEUE_IDLE, QUEUE_PAUSED, QUEUE_PAUSE_REQUESTED, QUEUE_RUNNING
 
 
 def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
@@ -33,12 +34,35 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.startup_phase = "booting"
         next_state.health.api_state = "checking"
         next_state.health.pta_session_state = "checking"
+        _sync_health_snapshot(
+            next_state,
+            api_state="checking",
+            api_detail="Checking API configuration.",
+            pta_state="checking",
+            pta_detail="Checking PTA session.",
+            runtime_state="booting",
+            runtime_detail="Checking API and PTA health.",
+        )
         commands.append(BootstrapCheckCommand(group="startup"))
         return next_state, commands
 
     if action.type == "bootstrap.completed":
         next_state.startup_phase = str(payload["phase"])
-        next_state.health = payload["health"]
+        snapshot = payload.get("health_snapshot")
+        if snapshot is not None:
+            _apply_health_snapshot(next_state, snapshot)
+        elif "health" in payload:
+            next_state.health = payload["health"]
+            _sync_health_snapshot(
+                next_state,
+                api_state=_snapshot_api_state(next_state.health.api_state),
+                api_detail=next_state.health.api_message,
+                model_name=next_state.health.model_name,
+                pta_state=_snapshot_pta_state(next_state.health.pta_session_state),
+                pta_detail=next_state.health.pta_message,
+                runtime_state="ready" if _legacy_health_ready(next_state.health.api_state) and _legacy_health_ready(next_state.health.pta_session_state) else "blocked",
+                runtime_detail=str(payload.get("message", next_state.message)),
+            )
         next_state.message = str(payload.get("message", next_state.message))
         next_state.onboarding.active = bool(payload.get("onboarding_active", False))
         next_state.onboarding.step = str(payload.get("onboarding_step", next_state.onboarding.step))
@@ -123,6 +147,13 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "problem_sets.refresh.requested":
         next_state.health.pta_session_state = "checking"
+        _sync_health_snapshot(
+            next_state,
+            pta_state="checking",
+            pta_detail="Refreshing problem sets.",
+            runtime_state="booting" if _effective_api_state(next_state) == "ready" else "blocked",
+            runtime_detail="Refreshing problem sets.",
+        )
         commands.append(
             RefreshProblemSetsCommand(
                 group="problem_sets",
@@ -134,8 +165,16 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "problem_sets.refresh.completed":
         next_state.data.problem_sets = list(payload["problem_sets"])
+        next_state.data.problem_set_cards = payload.get("problem_set_cards")
         next_state.health.pta_session_state = "readable"
         next_state.health.pta_message = "problem sets refreshed"
+        _sync_health_snapshot(
+            next_state,
+            pta_state="ready",
+            pta_detail="Problem sets refreshed.",
+            runtime_state="ready" if _effective_api_state(next_state) == "ready" else "blocked",
+            runtime_detail=str(payload.get("message", "Problem sets refreshed.")),
+        )
         next_state.errors.refresh_error = ""
         next_state.ui.notice_content = ""
         next_state.modal_state = ModalState.NONE
@@ -159,6 +198,13 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "problem_sets.refresh.failed":
         error = str(payload["error"])
         next_state.health.pta_message = error
+        _sync_health_snapshot(
+            next_state,
+            pta_state="failed",
+            pta_detail=error,
+            runtime_state="blocked",
+            runtime_detail=error,
+        )
         next_state.errors.refresh_error = error
         next_state.errors.last_user_visible_error = error
         next_state.message = f"Refresh failed: {error}"
@@ -172,6 +218,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "problem_set.load.completed":
         set_id = str(payload["set_id"])
         next_state.data.problem_cache[set_id] = list(payload["problems"])
+        card_models = payload.get("problem_cards")
+        if card_models is not None:
+            next_state.data.problem_cards_by_set[set_id] = card_models
         next_state.data.problem_load_state_by_set[set_id] = ProblemSetLoadState.READY
         next_state.data.problem_load_error_by_set.pop(set_id, None)
         next_state.loading_problem_set_id = ""
@@ -180,17 +229,32 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.center_view = ScreenMode.PROBLEMS
         next_state.health.pta_session_state = "readable"
         next_state.health.pta_message = "problem list loaded"
+        _sync_health_snapshot(
+            next_state,
+            pta_state="ready",
+            pta_detail="Problem list loaded.",
+            runtime_state="ready" if _effective_api_state(next_state) == "ready" else "blocked",
+            runtime_detail=f"Loaded problem set {set_id}.",
+        )
         next_state.message = f"Loaded {len(next_state.data.problem_cache[set_id])} problems."
         return next_state, commands
 
     if action.type == "problem_set.load.failed":
         set_id = str(payload["set_id"])
         error = str(payload["error"])
+        next_state.errors.ui_error = payload.get("ui_error")
         next_state.data.problem_load_state_by_set[set_id] = ProblemSetLoadState.FAILED
         next_state.data.problem_load_error_by_set[set_id] = error
         next_state.loading_problem_set_id = ""
         next_state.health.pta_session_state = "unreadable"
         next_state.health.pta_message = error
+        _sync_health_snapshot(
+            next_state,
+            pta_state="failed",
+            pta_detail=error,
+            runtime_state="blocked",
+            runtime_detail=error,
+        )
         next_state.errors.last_user_visible_error = error
         next_state.message = f"Load failed: {error}"
         return next_state, commands
@@ -203,6 +267,8 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         else:
             next_state.selected_sets.add(set_id)
             next_state.selected_problems_by_set.pop(set_id, None)
+        _sync_problem_set_card_selection(next_state)
+        _sync_problem_card_selection(next_state, set_id)
         return next_state, commands
 
     if action.type == "selection.toggle_problem":
@@ -216,6 +282,8 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
                 next_state.selected_problems_by_set[set_id] = selected
             else:
                 next_state.selected_problems_by_set.pop(set_id, None)
+            _sync_problem_set_card_selection(next_state)
+            _sync_problem_card_selection(next_state, set_id)
             return next_state, commands
 
         selected = set(next_state.selected_problems_by_set.get(set_id, set()))
@@ -227,6 +295,8 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.selected_problems_by_set[set_id] = selected
         else:
             next_state.selected_problems_by_set.pop(set_id, None)
+        _sync_problem_set_card_selection(next_state)
+        _sync_problem_card_selection(next_state, set_id)
         return next_state, commands
 
     if action.type == "selection.remove_pending":
@@ -240,6 +310,8 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
                 next_state.selected_problems_by_set[set_id] = remaining
             else:
                 next_state.selected_problems_by_set.pop(set_id, None)
+            _sync_problem_set_card_selection(next_state)
+            _sync_problem_card_selection(next_state, set_id)
             return next_state, commands
 
         selected = set(next_state.selected_problems_by_set.get(set_id, set()))
@@ -248,11 +320,16 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.selected_problems_by_set[set_id] = selected
         else:
             next_state.selected_problems_by_set.pop(set_id, None)
+        _sync_problem_set_card_selection(next_state)
+        _sync_problem_card_selection(next_state, set_id)
         return next_state, commands
 
     if action.type == "selection.clear":
         next_state.selected_sets.clear()
         next_state.selected_problems_by_set.clear()
+        _sync_problem_set_card_selection(next_state)
+        for set_id in list(next_state.data.problem_cards_by_set):
+            _sync_problem_card_selection(next_state, set_id)
         return next_state, commands
 
     if action.type == "ui.toggle_right_panel":
@@ -294,6 +371,13 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "onboarding.save_api_config.requested":
         next_state.health.api_state = "checking"
+        _sync_health_snapshot(
+            next_state,
+            api_state="checking",
+            api_detail="Saving API configuration.",
+            runtime_state="booting",
+            runtime_detail="Saving API configuration.",
+        )
         next_state.focus_region = "modal"
         commands.append(
             SaveApiConfigCommand(
@@ -311,6 +395,13 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.sync_onboarding_preferences()
         next_state.health.api_state = "readable" if result.configured else "missing"
         next_state.health.api_message = result.message
+        _sync_health_snapshot(
+            next_state,
+            api_state="ready" if result.configured else "missing",
+            api_detail=result.message,
+            runtime_state="ready" if result.configured and _effective_pta_state(next_state) == "ready" else "blocked",
+            runtime_detail=result.message,
+        )
         next_state.message = result.message
         if result.configured:
             next_state.onboarding.api_key_input = ""
@@ -376,6 +467,13 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.onboarding.last_auth_error_kind = ""
         next_state.onboarding.last_auth_message = ""
         next_state.health.pta_session_state = "logging_in"
+        _sync_health_snapshot(
+            next_state,
+            pta_state="logging_in",
+            pta_detail="Opening PTA login browser.",
+            runtime_state="booting" if _effective_api_state(next_state) == "ready" else "blocked",
+            runtime_detail="Manual PTA login is in progress.",
+        )
         commands.append(
             OpenManualLoginBrowserCommand(group="auth", resume_action=resume_action)
         )
@@ -383,8 +481,18 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "auth.open_manual_login.completed":
         result = payload["result"]
+        next_state.onboarding.auth_result = result
         next_state.health.pta_session_state = result.session_state
         next_state.health.pta_message = result.message
+        _sync_health_snapshot(
+            next_state,
+            pta_state=str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state),
+            pta_detail=result.message,
+            browser_state=str(getattr(result, "browser_state", "")) or None,
+            browser_detail=str(getattr(result, "browser_label", "")) or None,
+            runtime_state="ready" if _effective_api_state(next_state) == "ready" and (str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state)) == "ready" else ("booting" if (str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state)) == "logging_in" else "blocked"),
+            runtime_detail=result.message,
+        )
         next_state.message = result.message
         next_state.onboarding.step = OnboardingStep.PTA_LOGIN
         next_state.onboarding.active = True
@@ -414,12 +522,23 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "auth.confirm_manual_login.completed":
         result = payload["result"]
+        next_state.onboarding.auth_result = result
         next_state.health.pta_session_state = result.session_state
         next_state.health.pta_message = result.message
+        auth_state = str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state)
+        _sync_health_snapshot(
+            next_state,
+            pta_state=auth_state,
+            pta_detail=result.message,
+            browser_state=str(getattr(result, "browser_state", "")) or None,
+            browser_detail=str(getattr(result, "browser_label", "")) or None,
+            runtime_state="ready" if _effective_api_state(next_state) == "ready" and auth_state == "ready" else ("booting" if auth_state == "logging_in" else "blocked"),
+            runtime_detail=result.message,
+        )
         next_state.message = result.message
         next_state.onboarding.last_auth_error_kind = result.error_kind
         next_state.onboarding.last_auth_message = result.message
-        if result.success and next_state.health.api_state == "readable":
+        if result.success and _effective_api_state(next_state) == "ready":
             next_state.onboarding.active = False
             next_state.onboarding.step = OnboardingStep.DONE
             next_state.center_view = ScreenMode.SETS
@@ -431,6 +550,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.message = next_state.health.pta_message
             next_state.onboarding.last_auth_error_kind = ""
             next_state.onboarding.last_auth_message = ""
+            next_state.onboarding.auth_result = result
             if result.resume_action == "refresh_problem_sets":
                 commands.append(
                     RefreshProblemSetsCommand(
@@ -454,7 +574,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if next_state.selection_count() == 0:
             next_state.message = "No problems selected."
             return next_state, commands
-        if next_state.health.api_state != "readable" or next_state.health.pta_session_state != "readable":
+        if _effective_api_state(next_state) != "ready" or _effective_pta_state(next_state) != "ready":
             next_state.modal_state = ModalState.EXECUTION_LOCKED
             next_state.ui.notice_content = "Queue execution is locked until API and PTA are both ready."
             next_state.focus_region = "modal"
@@ -483,9 +603,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "run.prepared":
         task = payload["task"]
         next_state.queue.current_task = task
+        next_state.queue.snapshot = payload.get("queue_snapshot")
         next_state.queue.last_event_message = str(payload["message"])
         next_state.queue.pause_requested = False
         next_state.data.attempts_for_current_item = []
+        next_state.data.attempt_list_snapshot = None
         for set_id, problems in dict(payload.get("missing_cache", {})).items():
             next_state.data.problem_cache[set_id] = list(problems)
         next_state.center_view = ScreenMode.QUEUE
@@ -529,6 +651,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "queue.event":
         task = payload["task"]
         next_state.queue.current_task = task
+        next_state.queue.snapshot = payload.get("queue_snapshot")
         next_state.queue.worker_active = False
         next_state.queue.pause_requested = False
         next_state.queue.last_event_message = str(payload["message"])
@@ -577,6 +700,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.set_center_index(ScreenMode.ATTEMPTS, 0)
         next_state.focus_region = "center"
         next_state.data.attempts_for_current_item = []
+        next_state.data.attempt_list_snapshot = None
         commands.append(
             PrepareAttemptsViewCommand(group="queue", task_id=task.task_id, item_id=item.item_id)
         )
@@ -584,6 +708,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "attempts.loaded":
         next_state.data.attempts_for_current_item = list(payload["attempts"])
+        next_state.data.attempt_list_snapshot = payload.get("attempt_list_snapshot")
         if next_state.data.attempts_for_current_item:
             next_state.set_center_index(
                 ScreenMode.ATTEMPTS,
@@ -647,3 +772,205 @@ def _auth_notice_body(error_kind: str, message: str) -> str:
     if message:
         return f"{prefix}\n\n{message}"
     return prefix
+
+
+def _apply_health_snapshot(state: AppState, snapshot: object) -> None:
+    api = getattr(snapshot, "api", None)
+    pta = getattr(snapshot, "pta", None)
+    state.ui.health_snapshot = snapshot
+    state.health = HealthState(
+        pta_session_state=_legacy_pta_state(getattr(pta, "state", "")),
+        pta_message=getattr(pta, "detail", ""),
+        api_state=_legacy_api_state(getattr(api, "state", "")),
+        api_message=getattr(api, "detail", ""),
+        model_name=getattr(api, "model", ""),
+    )
+
+
+def _sync_health_snapshot(
+    state: AppState,
+    *,
+    api_state: str | None = None,
+    api_detail: str | None = None,
+    model_name: str | None = None,
+    pta_state: str | None = None,
+    pta_detail: str | None = None,
+    browser_state: str | None = None,
+    browser_detail: str | None = None,
+    runtime_state: str | None = None,
+    runtime_detail: str | None = None,
+) -> None:
+    snapshot = state.ui.health_snapshot
+    if not isinstance(snapshot, HealthSnapshot):
+        snapshot = HealthSnapshot(
+            api=ApiHealth(
+                state=_snapshot_api_state(state.health.api_state),
+                label=_api_label(_snapshot_api_state(state.health.api_state)),
+                detail=state.health.api_message,
+                model=state.health.model_name,
+            ),
+            pta=PtaHealth(
+                state=_snapshot_pta_state(state.health.pta_session_state),
+                label=_pta_label(_snapshot_pta_state(state.health.pta_session_state)),
+                detail=state.health.pta_message,
+            ),
+            browser=BrowserHealth(
+                state="unavailable",
+                label=_browser_label("unavailable"),
+                detail="",
+            ),
+            runtime=RuntimeHealth(
+                state=_runtime_state(_snapshot_api_state(state.health.api_state), _snapshot_pta_state(state.health.pta_session_state)),
+                label=_runtime_label(_runtime_state(_snapshot_api_state(state.health.api_state), _snapshot_pta_state(state.health.pta_session_state))),
+                detail=state.message,
+            ),
+        )
+        state.ui.health_snapshot = snapshot
+
+    if api_state is not None:
+        snapshot.api.state = api_state
+        snapshot.api.label = _api_label(api_state)
+    if api_detail is not None:
+        snapshot.api.detail = api_detail
+    if model_name is not None:
+        snapshot.api.model = model_name
+
+    if pta_state is not None:
+        snapshot.pta.state = pta_state
+        snapshot.pta.label = _pta_label(pta_state)
+    if pta_detail is not None:
+        snapshot.pta.detail = pta_detail
+
+    if browser_state is not None:
+        snapshot.browser.state = browser_state
+        snapshot.browser.label = _browser_label(browser_state)
+    if browser_detail is not None:
+        snapshot.browser.detail = browser_detail
+
+    resolved_runtime_state = runtime_state or _runtime_state(snapshot.api.state, snapshot.pta.state)
+    snapshot.runtime.state = resolved_runtime_state
+    snapshot.runtime.label = _runtime_label(resolved_runtime_state)
+    if runtime_detail is not None:
+        snapshot.runtime.detail = runtime_detail
+
+    state.health.api_state = _legacy_api_state(snapshot.api.state)
+    state.health.api_message = snapshot.api.detail
+    state.health.model_name = snapshot.api.model
+    state.health.pta_session_state = _legacy_pta_state(snapshot.pta.state)
+    state.health.pta_message = snapshot.pta.detail
+
+
+def _effective_api_state(state: AppState) -> str:
+    snapshot = state.ui.health_snapshot
+    if isinstance(snapshot, HealthSnapshot):
+        return snapshot.api.state
+    return _snapshot_api_state(state.health.api_state)
+
+
+def _effective_pta_state(state: AppState) -> str:
+    snapshot = state.ui.health_snapshot
+    if isinstance(snapshot, HealthSnapshot):
+        return snapshot.pta.state
+    return _snapshot_pta_state(state.health.pta_session_state)
+
+
+def _legacy_health_ready(state: str) -> bool:
+    return state == "readable"
+
+
+def _snapshot_api_state(state: str) -> str:
+    return {
+        "readable": "ready",
+        "unreadable": "failed",
+    }.get(state, state)
+
+
+def _snapshot_pta_state(state: str) -> str:
+    return {
+        "readable": "ready",
+        "empty": "expired",
+        "unreadable": "failed",
+    }.get(state, state)
+
+
+def _legacy_api_state(state: str) -> str:
+    return {
+        "ready": "readable",
+        "failed": "unreadable",
+    }.get(state, state)
+
+
+def _legacy_pta_state(state: str) -> str:
+    return {
+        "ready": "readable",
+        "expired": "empty",
+        "failed": "unreadable",
+    }.get(state, state)
+
+
+def _runtime_state(api_state: str, pta_state: str) -> str:
+    if api_state == "ready" and pta_state == "ready":
+        return "ready"
+    if api_state == "checking" or pta_state in {"checking", "logging_in"}:
+        return "booting"
+    return "blocked"
+
+
+def _api_label(state: str) -> str:
+    return {
+        "missing": "Missing API",
+        "checking": "Checking API",
+        "ready": "API Ready",
+        "failed": "API Failed",
+    }.get(state, state)
+
+
+def _pta_label(state: str) -> str:
+    return {
+        "missing": "Missing PTA Session",
+        "checking": "Checking PTA",
+        "logging_in": "Logging Into PTA",
+        "ready": "PTA Ready",
+        "expired": "PTA Session Expired",
+        "failed": "PTA Failed",
+    }.get(state, state)
+
+
+def _browser_label(state: str) -> str:
+    return {
+        "hidden": "Hidden Browser",
+        "visible_login": "Visible Login Browser",
+        "detached": "Detached Browser",
+        "unavailable": "Browser Unavailable",
+    }.get(state, state)
+
+
+def _runtime_label(state: str) -> str:
+    return {
+        "booting": "Booting",
+        "blocked": "Blocked",
+        "ready": "Ready",
+    }.get(state, state)
+
+
+def _sync_problem_set_card_selection(state: AppState) -> None:
+    cards = state.data.problem_set_cards
+    if not isinstance(cards, list):
+        return
+    selected_set_ids = set(state.selected_sets)
+    selected_set_ids.update(set_id for set_id, problems in state.selected_problems_by_set.items() if problems)
+    for card in cards:
+        if hasattr(card, "selected"):
+            card.selected = getattr(card, "problem_set_id", "") in selected_set_ids
+
+
+def _sync_problem_card_selection(state: AppState, set_id: str) -> None:
+    cards = state.data.problem_cards_by_set.get(set_id)
+    if not isinstance(cards, list):
+        return
+    selected_problem_ids = set(state.selected_problems_by_set.get(set_id, set()))
+    if set_id in state.selected_sets:
+        selected_problem_ids = {getattr(card, "problem_id", "") for card in cards}
+    for card in cards:
+        if hasattr(card, "selected"):
+            card.selected = getattr(card, "problem_id", "") in selected_problem_ids

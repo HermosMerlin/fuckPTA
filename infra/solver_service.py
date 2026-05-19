@@ -95,6 +95,15 @@ class SolverService:
     def build_problem_material(self, *, title: str, content: str, raw_text: str = "") -> ProblemMaterial:
         return self.material_builder.build(title=title, content=content, raw_text=raw_text)
 
+    def probe(self) -> tuple[str, str]:
+        try:
+            from config import AI_API_KEY
+        except Exception as exc:
+            return ("failed", f"Solver configuration could not be loaded: {exc}")
+        if not AI_API_KEY:
+            return ("missing", "API key is missing.")
+        return ("ready", "Solver configuration is ready.")
+
     def _solver(self):
         if self.solver is None:
             from ai_client import AISolver

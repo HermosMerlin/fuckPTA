@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import unittest
 
-from app_models import ProblemSetSummary, ProblemSummary, UserPreferences
+from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, TaskItem, TaskRun, UserPreferences
 from domain.models import SelectionSnapshot
 from infra.pta_service import PtaServiceError
 from usecases.auth import AuthUseCase
 from usecases.bootstrap import BootstrapUseCase
 from usecases.configuration import ConfigurationUseCase
+from usecases.problem_sets import ProblemSetUseCase
 from usecases.run_queue import QueueExecutionPlan, QueueUseCase
+from usecases.system_health import SystemHealthUseCase
 from workflow import WorkflowEngine
 
 
@@ -19,10 +21,16 @@ class FakeStore:
     def log(self, level: str, message: str) -> None:
         return None
 
+    def load_attempts(self, task_id: str, item_id: str | None = None):
+        return []
+
 
 class FakePtaService:
     def __init__(self) -> None:
         self.rows_by_set = {"set-1": []}
+
+    def fetch_problem_sets(self):
+        return []
 
     def fetch_problems(self, set_id: str):
         return self.rows_by_set.get(set_id, [])
@@ -41,11 +49,17 @@ class FakePtaService:
 
 
 class FakeAuthPtaService:
+    def __init__(self) -> None:
+        self.browser_state = ("visible_login", "chromium / headed")
+
     def open_manual_login(self):
         raise PtaServiceError("browser unavailable")
 
     def confirm_manual_login(self):
         return (False, "still logging in")
+
+    def probe_browser(self):
+        return self.browser_state
 
 
 class FakeUnreadableAuthPtaService(FakeAuthPtaService):
@@ -70,7 +84,48 @@ class FakeConfigService:
         return self.preferences
 
     def get_runtime_config(self):
-        return type("Runtime", (), {"api_key_configured": bool(self.saved_api_key)})()
+        return type(
+            "Runtime",
+            (),
+            {
+                "api_key_configured": bool(self.saved_api_key),
+                "api_key_masked": "***demo" if self.saved_api_key else "",
+                "base_url": "https://api.example.com",
+                "model": "demo-model",
+                "session_status": "readable",
+                "secrets_status": "readable",
+            },
+        )()
+
+
+class FakeSolverService:
+    def __init__(self, state: str = "ready", detail: str = "Solver ready") -> None:
+        self.state = state
+        self.detail = detail
+
+    def probe(self):
+        return (self.state, self.detail)
+
+
+class FakeHealthPtaService:
+    def __init__(self, auth_state: str = "ready", browser_state: str = "hidden") -> None:
+        self.auth_state = auth_state
+        self.browser_state = browser_state
+
+    def probe_session(self):
+        return ("readable", "PTA session ready")
+
+    def probe_authenticated_session(self):
+        return (self.auth_state, "PTA authenticated session is active." if self.auth_state == "ready" else "PTA login is required.")
+
+    def probe_browser(self):
+        detail = {
+            "hidden": "chromium / hidden",
+            "visible_login": "chromium / headed",
+            "detached": "browser disconnected",
+            "unavailable": "browser unavailable",
+        }[self.browser_state]
+        return (self.browser_state, detail)
 
 
 class FakeWorkflow(WorkflowEngine):
@@ -79,7 +134,30 @@ class FakeWorkflow(WorkflowEngine):
 
     def step_task(self, task, client):
         task.status = "completed"
+        task.last_user_message = "done"
         return __import__("workflow").WorkflowEvent("done", task, queue_finished=True)
+
+
+class FakeProblemSetPtaService(FakePtaService):
+    def fetch_problem_sets(self):
+        return [
+            type(
+                "Candidate",
+                (),
+                {
+                    "id": "set-1",
+                    "name": "数据结构作业一 / 算法课 / 李老师",
+                    "url": "https://example.com/set-1",
+                    "source": "active",
+                    "course_name": "算法课",
+                    "teacher_name": "李老师",
+                    "deadline": "2026-05-20 23:59",
+                    "problem_count": 8,
+                    "status": "accepted",
+                    "context": "",
+                },
+            )()
+        ]
 
 
 class BootstrapUseCaseTests(unittest.TestCase):
@@ -94,23 +172,51 @@ class BootstrapUseCaseTests(unittest.TestCase):
         self.assertEqual(result.onboarding_step, "api_config")
 
 
+class SystemHealthUseCaseTests(unittest.TestCase):
+    def test_health_snapshot_maps_ready_states(self) -> None:
+        usecase = SystemHealthUseCase(
+            FakeConfigService(),
+            FakeSolverService(),
+            FakeHealthPtaService(auth_state="ready", browser_state="hidden"),
+        )
+        snapshot = usecase.get_health_snapshot()
+        self.assertEqual(snapshot.api.state, "ready")
+        self.assertEqual(snapshot.pta.state, "ready")
+        self.assertEqual(snapshot.browser.state, "hidden")
+        self.assertEqual(snapshot.runtime.state, "ready")
+
+    def test_health_snapshot_marks_login_in_progress(self) -> None:
+        usecase = SystemHealthUseCase(
+            FakeConfigService(),
+            FakeSolverService(),
+            FakeHealthPtaService(auth_state="expired", browser_state="visible_login"),
+        )
+        snapshot = usecase.get_health_snapshot()
+        self.assertEqual(snapshot.pta.state, "logging_in")
+        self.assertEqual(snapshot.runtime.state, "booting")
+
+
 class AuthUseCaseTests(unittest.TestCase):
     def test_browser_launch_failure_is_classified(self) -> None:
         result = AuthUseCase(FakeAuthPtaService()).open_manual_login_browser("refresh_problem_sets")
         self.assertFalse(result.success)
+        self.assertEqual(result.state, "failed")
         self.assertEqual(result.error_kind, "browser_launch_failed")
         self.assertEqual(result.resume_action, "refresh_problem_sets")
 
     def test_confirm_login_incomplete_is_classified(self) -> None:
         result = AuthUseCase(FakeAuthPtaService()).confirm_manual_login("refresh_problem_sets")
         self.assertFalse(result.success)
+        self.assertEqual(result.state, "logging_in")
         self.assertEqual(result.error_kind, "login_incomplete")
         self.assertEqual(result.resume_action, "refresh_problem_sets")
+        self.assertEqual(result.next_action, "confirm_login")
 
     def test_confirm_login_session_failure_is_classified(self) -> None:
         result = AuthUseCase(FakeUnreadableAuthPtaService()).confirm_manual_login("refresh_problem_sets")
         self.assertFalse(result.success)
         self.assertEqual(result.error_kind, "session_unreadable")
+        self.assertEqual(result.state, "failed")
 
 
 class ConfigurationUseCaseTests(unittest.TestCase):
@@ -120,6 +226,39 @@ class ConfigurationUseCaseTests(unittest.TestCase):
         self.assertTrue(result.configured)
         self.assertEqual(result.preferences.solver_profile, "balanced")
         self.assertEqual(result.preferences.queue_concurrency, 3)
+
+
+class ProblemSetUseCaseTests(unittest.TestCase):
+    def test_refresh_problem_set_cards_builds_display_contract(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakeProblemSetPtaService(), workflow)
+        cards = usecase.refresh_problem_set_cards(selected_set_ids=["set-1"])
+        self.assertEqual(cards[0].problem_set_id, "set-1")
+        self.assertEqual(cards[0].display_title, "数据结构作业一")
+        self.assertTrue(cards[0].selected)
+
+    def test_load_problem_cards_builds_display_contract(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        service = FakePtaService()
+        service.rows_by_set["set-1"] = [
+            type(
+                "Row",
+                (),
+                {
+                    "label": "L1-001",
+                    "title": "A + B Problem",
+                    "row_index": 0,
+                    "url": "https://example.com/p-1",
+                    "status_text": "Accepted 100",
+                    "accepted": True,
+                },
+            )()
+        ]
+        usecase = ProblemSetUseCase(service, workflow)
+        cards = usecase.load_problem_cards("set-1", selected_problem_ids=["https://example.com/p-1"])
+        self.assertEqual(cards[0].label, "L1-001")
+        self.assertTrue(cards[0].accepted)
+        self.assertTrue(cards[0].selected)
 
 
 class QueueUseCaseTests(unittest.TestCase):
@@ -164,6 +303,43 @@ class QueueUseCaseTests(unittest.TestCase):
         self.assertIsInstance(plan, QueueExecutionPlan)
         self.assertEqual(plan.concurrency, 2)
         self.assertEqual(plan.event.message, "done")
+
+    def test_queue_snapshot_is_render_ready(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = QueueUseCase(workflow, FakePtaService())
+        problem = ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a")
+        task = workflow.create_problem_scope_task("Demo", [problem], UserPreferences())
+        item = task.items[0]
+        item.current_stage = "paused"
+        item.current_stage_label = "等待人工确认"
+        item.next_action_label = "提交当前版本"
+        snapshot = usecase.get_queue_snapshot(task, lifecycle="paused", last_message="队列已暂停。")
+        self.assertEqual(snapshot.lifecycle, "paused")
+        self.assertEqual(snapshot.current.stage, "paused")
+        self.assertIn("resume", snapshot.available_actions)
+        self.assertEqual(snapshot.last_message, "队列已暂停。")
+
+    def test_current_attempts_snapshot_is_render_ready(self) -> None:
+        class AttemptStore(FakeStore):
+            def __init__(self) -> None:
+                self.attempts = []
+
+            def load_attempts(self, task_id: str, item_id: str | None = None):
+                return list(self.attempts)
+
+        store = AttemptStore()
+        workflow = WorkflowEngine(store)
+        usecase = QueueUseCase(workflow, FakePtaService())
+        problem = ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a")
+        task = workflow.create_problem_scope_task("Demo", [problem], UserPreferences())
+        item = task.items[0]
+        store.attempts = [
+            AttemptRecord.new(task.task_id, item.item_id, 1, "conservative", "prompt", "code"),
+        ]
+        snapshot = usecase.get_current_attempts(task)
+        self.assertEqual(snapshot.item_id, item.item_id)
+        self.assertEqual(snapshot.attempts[0].version, 1)
+        self.assertTrue(snapshot.attempts[0].selected)
 
 
 class PtaServiceSampleTests(unittest.TestCase):

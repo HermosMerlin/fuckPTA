@@ -52,17 +52,22 @@ class FakeClient:
             ),
         )
         self.submit_result_text = "Wrong Answer on sample 2"
+        self.editor_present = True
+        self.submit_present = True
+        self.raise_on_open = False
 
     def find_code_editor_and_fill(self, code: str) -> bool:
-        return True
+        return self.editor_present
 
     def find_and_click_submit(self) -> bool:
-        return True
+        return self.submit_present
 
     def get_submit_result(self) -> str:
         return self.submit_result_text
 
     def open_problem_url(self, url: str) -> None:
+        if self.raise_on_open:
+            raise RuntimeError("open failed")
         return None
 
     def get_problem_content(self) -> ProblemContent:
@@ -120,8 +125,10 @@ class WorkflowEngineTests(unittest.TestCase):
         self.assertEqual(event.task.current_index, 1)
         self.assertEqual(event.task.current_item(), task.items[1])
         self.assertEqual(first_item.status, "failed")
+        self.assertEqual(first_item.current_stage, "failed")
         self.assertEqual(first_item.last_result.kind, "wrong_answer")
         self.assertEqual(attempt.judge_feedback, "Wrong Answer on sample 2")
+        self.assertIn("失败", event.message)
 
     def test_step_task_uses_solver_service_and_saves_problem_snapshots(self) -> None:
         store = FakeStore()
@@ -135,6 +142,8 @@ class WorkflowEngineTests(unittest.TestCase):
         self.assertTrue(event.requires_review)
         self.assertEqual(task.items[0].problem.content_snapshot, "")
         self.assertIn("Read two integers and output their sum.", task.items[0].problem.raw_content_snapshot)
+        self.assertEqual(task.items[0].current_stage, "paused")
+        self.assertEqual(task.items[0].next_action_label, "提交当前版本")
         request = solver_service.requests[0]
         self.assertEqual(request.material.statement.splitlines()[0], "A + B")
         self.assertEqual(request.solver_profile, "focused")
@@ -208,6 +217,66 @@ class WorkflowEngineTests(unittest.TestCase):
         request = solver_service.requests[-1]
         self.assertTrue(request.material.statement.startswith("A + B"))
         self.assertTrue(any("Sample Input" in example for example in request.material.examples))
+
+    def test_editor_missing_sets_blocking_issue(self) -> None:
+        store = FakeStore()
+        engine = WorkflowEngine(store)
+        client = FakeClient()
+        client.editor_present = False
+        task = TaskRun.new(mode="single", title="Demo", items=[TaskItem.new(make_problem("p-1", "A"))], preferences=UserPreferences())
+        item = task.items[0]
+        item.status = "review_ready"
+        attempt = AttemptRecord.new(task.task_id, item.item_id, 1, "conservative", "prompt", "code")
+        store.save_attempt(attempt)
+        item.last_attempt_id = attempt.attempt_id
+        item.attempt_count = 1
+
+        event = engine.submit_current(task, client)
+
+        self.assertEqual(item.blocking_issue_kind, "editor_missing")
+        self.assertEqual(item.current_stage, "paused")
+        self.assertIn("未找到代码编辑器", event.message)
+
+    def test_pause_and_cancel_write_explicit_stages(self) -> None:
+        store = FakeStore()
+        engine = WorkflowEngine(store)
+        paused_task = TaskRun.new(
+            mode="problem_set",
+            title="Demo",
+            items=[TaskItem.new(make_problem("p-1", "A")), TaskItem.new(make_problem("p-2", "B"))],
+            preferences=UserPreferences(),
+        )
+        cancelled_task = TaskRun.new(
+            mode="problem_set",
+            title="Demo",
+            items=[TaskItem.new(make_problem("p-1", "A")), TaskItem.new(make_problem("p-2", "B"))],
+            preferences=UserPreferences(),
+        )
+
+        paused = engine.pause_task(paused_task)
+        cancelled = engine.cancel_remaining(cancelled_task)
+
+        self.assertEqual(paused.status, "paused")
+        self.assertEqual(paused.items[0].current_stage, "paused")
+        self.assertEqual(cancelled.task.status, "cancelled")
+        self.assertEqual(cancelled.task.items[0].current_stage, "skipped")
+        self.assertIn("已取消", cancelled.message)
+
+    def test_problem_load_failure_sets_blocking_issue(self) -> None:
+        store = FakeStore()
+        solver_service = FakeSolverService()
+        engine = WorkflowEngine(store, solver_service=solver_service)
+        client = FakeClient()
+        client.raise_on_open = True
+        task = TaskRun.new(mode="single", title="Demo", items=[TaskItem.new(make_problem("p-1", "A"))], preferences=UserPreferences())
+
+        with self.assertRaisesRegex(RuntimeError, "Problem content could not be loaded"):
+            engine.step_task(task, client)
+
+        item = task.items[0]
+        self.assertEqual(item.blocking_issue_kind, "problem_load_failed")
+        self.assertEqual(item.current_stage, "failed")
+        self.assertIn("题面加载失败", task.last_error)
 
 
 if __name__ == "__main__":

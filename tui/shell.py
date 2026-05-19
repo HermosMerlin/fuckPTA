@@ -37,6 +37,7 @@ from domain.enums import ModalState, OnboardingStep, ScreenMode
 from infra.background_runner import BackgroundRunner
 from infra.config_service import ConfigService
 from infra.pta_service import PtaService
+from infra.solver_service import SolverService
 from infra.task_store import TaskStoreRepository
 from textual import events
 from textual.app import App, ComposeResult
@@ -59,6 +60,7 @@ from usecases.bootstrap import BootstrapUseCase
 from usecases.configuration import ConfigurationUseCase
 from usecases.problem_sets import ProblemSetUseCase
 from usecases.run_queue import QueueUseCase
+from usecases.system_health import SystemHealthUseCase
 from workflow import WorkflowEngine
 
 
@@ -244,7 +246,13 @@ class AppShell(App[None]):
         preferences = self.config_service.load_user_preferences()
         self.workflow = WorkflowEngine(self.repo)
         self.pta_service = PtaService()
-        self.bootstrap_usecase = BootstrapUseCase()
+        self.solver_service = SolverService()
+        self.system_health_usecase = SystemHealthUseCase(
+            self.config_service,
+            self.solver_service,
+            self.pta_service,
+        )
+        self.bootstrap_usecase = BootstrapUseCase(self.system_health_usecase)
         self.auth_usecase = AuthUseCase(self.pta_service)
         self.configuration_usecase = ConfigurationUseCase(self.config_service)
         self.problem_set_usecase = ProblemSetUseCase(self.pta_service, self.workflow)
@@ -281,6 +289,7 @@ class AppShell(App[None]):
         self.left_rows: list[ListRow] = []
         self.center_rows: list[ListRow] = []
         self.right_rows: list[ListRow] = []
+        self.modal_panel = None
         self.left_highlight = 0
         self.right_highlight = 0
         self.queue_action_cooldown_until = 0.0
@@ -400,15 +409,12 @@ class AppShell(App[None]):
             return
 
     def _command_bootstrap_check(self):
-        result = self.bootstrap_usecase.evaluate(
-            self._check_api_health(),
-            self._check_pta_health(),
-            model_name=config.AI_MODEL,
-        )
+        result = self.bootstrap_usecase.evaluate()
         actions = [
             action(
                 "bootstrap.completed",
                 phase=result.phase,
+                health_snapshot=result.health_snapshot,
                 health=result.health,
                 message=result.message,
                 onboarding_active=result.onboarding_active,
@@ -422,6 +428,10 @@ class AppShell(App[None]):
     def _command_refresh_problem_sets(self, return_view: str, return_set_id: str):
         try:
             problem_sets = self.problem_set_usecase.refresh_problem_sets()
+            problem_set_cards = self.problem_set_usecase.refresh_problem_set_cards(
+                selected_set_ids=sorted(self.state.selected_sets),
+                problem_sets=problem_sets,
+            )
         except Exception as exc:
             return action("problem_sets.refresh.failed", error=str(exc))
         current_problem_set_id = return_set_id
@@ -431,6 +441,7 @@ class AppShell(App[None]):
         return action(
             "problem_sets.refresh.completed",
             problem_sets=problem_sets,
+            problem_set_cards=problem_set_cards,
             return_view=return_view if return_view == ScreenMode.PROBLEMS and current_problem_set_id else ScreenMode.SETS,
             current_problem_set_id=current_problem_set_id,
             message="Problem sets refreshed.",
@@ -439,9 +450,20 @@ class AppShell(App[None]):
     def _command_load_problem_set(self, set_id: str, open_after: bool):
         try:
             problems = self.problem_set_usecase.load_problem_set(set_id)
+            problem_cards = self.problem_set_usecase.load_problem_cards(
+                set_id,
+                selected_problem_ids=sorted(self.state.selected_problems_by_set.get(set_id, set())),
+                problems=problems,
+            )
         except Exception as exc:
             return action("problem_set.load.failed", set_id=set_id, error=str(exc), open_after=open_after)
-        return action("problem_set.load.completed", set_id=set_id, problems=problems, open_after=open_after)
+        return action(
+            "problem_set.load.completed",
+            set_id=set_id,
+            problems=problems,
+            problem_cards=problem_cards,
+            open_after=open_after,
+        )
 
     def _command_open_manual_login_browser(self, resume_action: str | None):
         result = self.auth_usecase.open_manual_login_browser(resume_action)
@@ -480,9 +502,15 @@ class AppShell(App[None]):
             )
         except Exception as exc:
             return action("run.prepare.failed", reason=f"Prepare run failed: {exc}")
+        queue_snapshot = self.queue_usecase.get_queue_snapshot(
+            prepared.task,
+            lifecycle=QUEUE_PAUSED if prepared.task.status == "paused" else prepared.task.status,
+            last_message=f"Prepared queue for {prepared.set_count} set(s) / {prepared.problem_count} problem(s).",
+        )
         return action(
             "run.prepared",
             task=prepared.task,
+            queue_snapshot=queue_snapshot,
             message=f"Prepared queue for {prepared.set_count} set(s) / {prepared.problem_count} problem(s).",
             missing_cache=prepared.missing_cache,
         )
@@ -499,15 +527,39 @@ class AppShell(App[None]):
             )
         except Exception as exc:
             return action("queue.start.failed", error=f"Queue run failed: {exc}")
-        return action("queue.event", task=plan.event.task, message=plan.event.message)
+        queue_snapshot = self.queue_usecase.get_queue_snapshot(
+            plan.event.task,
+            lifecycle=plan.event.task.status,
+            last_message=plan.event.message,
+        )
+        return action(
+            "queue.event",
+            task=plan.event.task,
+            queue_snapshot=queue_snapshot,
+            message=plan.event.message,
+        )
 
     def _command_prepare_attempts_view(self, task_id: str, item_id: str):
         task = self.state.queue.current_task
         if task is None or task.task_id != task_id:
-            return action("attempts.loaded", attempts=[], message="No task is available.")
+            return action(
+                "attempts.loaded",
+                attempts=[],
+                attempt_list_snapshot=None,
+                message="No task is available.",
+            )
         item = next((candidate for candidate in task.items if candidate.item_id == item_id), None)
         attempts = self.workflow.load_attempts_for_item(task, item)
-        return action("attempts.loaded", attempts=attempts, message=f"Loaded {len(attempts)} attempt(s).")
+        if item is not None:
+            current_index = next((index for index, candidate in enumerate(task.items) if candidate.item_id == item.item_id), task.current_index)
+            task.current_index = current_index
+        attempt_list_snapshot = self.queue_usecase.get_current_attempts(task)
+        return action(
+            "attempts.loaded",
+            attempts=attempts,
+            attempt_list_snapshot=attempt_list_snapshot,
+            message=f"Loaded {len(attempts)} attempt(s).",
+        )
 
     def _command_submit_current(self):
         task = self.state.queue.current_task
@@ -517,16 +569,17 @@ class AppShell(App[None]):
             event = self.queue_usecase.submit_current(task)
         except Exception as exc:
             return action("queue.start.failed", error=f"Submit failed: {exc}")
-        return action("queue.event", task=event.task, message=event.message)
-
-    def _check_api_health(self) -> tuple[str, str]:
-        runtime = self.config_service.get_runtime_config()
-        if runtime.api_key_configured:
-            return ("readable", "API ready")
-        return ("missing", "API key missing")
-
-    def _check_pta_health(self) -> tuple[str, str]:
-        return self.pta_service.probe_session()
+        queue_snapshot = self.queue_usecase.get_queue_snapshot(
+            event.task,
+            lifecycle=event.task.status,
+            last_message=event.message,
+        )
+        return action(
+            "queue.event",
+            task=event.task,
+            queue_snapshot=queue_snapshot,
+            message=event.message,
+        )
 
     def _on_state_changed(self, state: AppState, _) -> None:
         self.state = state
@@ -541,6 +594,7 @@ class AppShell(App[None]):
             center_panel = present_center_panel(self.state)
             right_panel = present_right_panel(self.state)
             modal_panel = present_modal(self.state)
+            self.modal_panel = modal_panel
             self.center_rows = center_panel.rows
             self.right_rows = right_panel.supplement_rows
             self._refresh_list("left-list", self.left_rows, self.left_highlight)
@@ -617,11 +671,9 @@ class AppShell(App[None]):
         right.set_class(self.state.focus_region == "right", "focused")
 
     def _modal_input_ids(self) -> list[str]:
-        if self.state.modal_state == ModalState.API_CONFIG_MODAL:
-            return ["api-key-input", "solver-profile-input", "queue-concurrency-input"]
-        if self.state.modal_state == ModalState.PREFERENCES_MODAL:
-            return ["solver-profile-input", "queue-concurrency-input"]
-        return []
+        if self.modal_panel is None:
+            return []
+        return list(self.modal_panel.input_ids)
 
     def _focus_first_modal_input(self) -> None:
         input_ids = self._modal_input_ids()

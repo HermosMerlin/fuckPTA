@@ -34,6 +34,44 @@ class PtaService:
             return ("empty", "PTA session is empty")
         return ("missing", "PTA session is missing")
 
+    def probe_authenticated_session(self) -> tuple[str, str]:
+        session_state, message = self.probe_session()
+        if session_state != "readable":
+            return ("expired", message)
+        try:
+            client = self._ensure_client()
+        except Exception as exc:
+            return ("failed", f"PTA client could not start: {exc}")
+        try:
+            if client.has_authenticated_session():
+                return ("ready", "PTA authenticated session is active.")
+            ok = client.ensure_authenticated_session(force_manual_login=False)
+        except Exception as exc:
+            return ("failed", f"PTA authentication probe failed: {exc}")
+        if ok:
+            return ("ready", "PTA authenticated session is active.")
+        return ("expired", "PTA session exists but needs login again.")
+
+    def probe_browser(self) -> tuple[str, str]:
+        if self._client is None:
+            return ("unavailable", "PTA browser is not running.")
+        try:
+            client = self._ensure_client()
+        except Exception as exc:
+            return ("unavailable", f"PTA browser is unavailable: {exc}")
+        try:
+            if getattr(client, "manual_login_plan", None) is not None and client.current_browser_mode() != "disconnected":
+                return ("visible_login", client.current_browser_mode())
+            mode = client.current_browser_mode()
+        except Exception as exc:
+            return ("detached", f"PTA browser state is detached: {exc}")
+        if mode == "disconnected":
+            return ("detached", "PTA browser was disconnected.")
+        normalized_mode = mode.lower()
+        if "无头" in mode or "headless" in normalized_mode or "hidden" in normalized_mode:
+            return ("hidden", mode)
+        return ("visible_login", mode)
+
     def open_manual_login(self) -> tuple[str, str]:
         client = self._ensure_client()
         try:

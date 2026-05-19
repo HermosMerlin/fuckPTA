@@ -78,7 +78,7 @@ def dataclass_to_dict(value: Any) -> Any:
 
 @dataclass(slots=True)
 class UserPreferences:
-    submission_policy: str = "review_required"
+    submission_policy: str = "auto_submit"
     retry_profile: str = "retry_3"
     skip_accepted: bool = True
     solver_mode: str = "conservative"
@@ -109,7 +109,7 @@ class UserPreferences:
         submission_policy = (
             self.submission_policy
             if self.submission_policy in SUBMISSION_POLICIES
-            else "review_required"
+            else "auto_submit"
         )
         retry_profile = self.retry_profile if self.retry_profile in RETRY_PROFILES else "retry_3"
         solver_mode = self.solver_mode if self.solver_mode in SOLVER_MODES else "conservative"
@@ -134,7 +134,7 @@ class UserPreferences:
                 int(payload.get("max_retries", 3) or 0),
             )
         return cls(
-            submission_policy=str(payload.get("submission_policy", "review_required") or "review_required"),
+            submission_policy=str(payload.get("submission_policy", "auto_submit") or "auto_submit"),
             retry_profile=str(retry_profile or "retry_3"),
             skip_accepted=bool(payload.get("skip_accepted", True)),
             solver_mode=str(payload.get("solver_mode", "conservative") or "conservative"),
@@ -292,6 +292,10 @@ class TaskItem:
     item_id: str
     problem: ProblemSummary
     status: str = "pending"
+    current_stage: str = "pending"
+    current_stage_label: str = "等待开始"
+    next_action_label: str = "开始运行"
+    blocking_issue_kind: str = ""
     attempt_count: int = 0
     last_attempt_id: str = ""
     last_result: SubmissionResult | None = None
@@ -313,6 +317,10 @@ class TaskItem:
             item_id=str(payload.get("item_id", "")),
             problem=ProblemSummary.from_dict(payload.get("problem", {})),
             status=str(payload.get("status", "pending")),
+            current_stage=str(payload.get("current_stage", "pending")),
+            current_stage_label=str(payload.get("current_stage_label", "等待开始")),
+            next_action_label=str(payload.get("next_action_label", "开始运行")),
+            blocking_issue_kind=str(payload.get("blocking_issue_kind", "")),
             attempt_count=int(payload.get("attempt_count", 0)),
             last_attempt_id=str(payload.get("last_attempt_id", "")),
             last_result=SubmissionResult.from_dict(payload.get("last_result")),
@@ -336,6 +344,7 @@ class TaskRun:
     current_index: int = 0
     preferences: UserPreferences = field(default_factory=UserPreferences)
     last_error: str = ""
+    last_user_message: str = ""
 
     def touch(self) -> None:
         self.updated_at = now_iso()
@@ -398,4 +407,5 @@ class TaskRun:
             current_index=int(payload.get("current_index", 0)),
             preferences=UserPreferences.from_dict(payload.get("preferences")),
             last_error=str(payload.get("last_error", "")),
+            last_user_message=str(payload.get("last_user_message", "")),
         )

@@ -2,43 +2,50 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
+from domain.presentation import AuthActionResult
 from infra.pta_service import PtaService, PtaServiceError
 
 
-@dataclass(slots=True)
-class AuthResult:
-    success: bool
-    session_state: str
-    message: str
-    error_kind: str = ""
-    resume_action: str | None = None
+AuthResult = AuthActionResult
 
 
 class AuthUseCase:
     def __init__(self, pta_service: PtaService) -> None:
         self.pta_service = pta_service
 
-    def open_manual_login_browser(self, resume_action: str | None = None) -> AuthResult:
+    def open_manual_login_browser(self, resume_action: str | None = None) -> AuthActionResult:
         try:
-            session_state, message = self.pta_service.open_manual_login()
+            _, message = self.pta_service.open_manual_login()
         except PtaServiceError as exc:
-            return AuthResult(
+            browser_state, browser_label = self.pta_service.probe_browser()
+            return AuthActionResult(
                 success=False,
-                session_state="unreadable",
+                state="failed",
                 message=str(exc),
                 error_kind="browser_launch_failed",
+                next_action="open_login",
+                browser_state=browser_state,
+                browser_label=browser_label,
                 resume_action=resume_action,
+                interrupts_workflow=True,
+                can_resume_client=False,
             )
-        return AuthResult(
+
+        browser_state, browser_label = self.pta_service.probe_browser()
+        return AuthActionResult(
             success=True,
-            session_state=session_state,
+            state="logging_in",
             message=message,
+            error_kind="",
+            next_action="confirm_login",
+            browser_state=browser_state,
+            browser_label=browser_label,
             resume_action=resume_action,
+            interrupts_workflow=True,
+            can_resume_client=False,
         )
 
-    def confirm_manual_login(self, resume_action: str | None = None) -> AuthResult:
+    def confirm_manual_login(self, resume_action: str | None = None) -> AuthActionResult:
         try:
             success, message = self.pta_service.confirm_manual_login()
         except PtaServiceError as exc:
@@ -46,28 +53,46 @@ class AuthUseCase:
             lowered = error_message.lower()
             if "session" in lowered:
                 error_kind = "session_unreadable"
-            elif "probe" in lowered:
-                error_kind = "auth_probe_failed"
             else:
                 error_kind = "auth_probe_failed"
-            return AuthResult(
+            browser_state, browser_label = self.pta_service.probe_browser()
+            return AuthActionResult(
                 success=False,
-                session_state="unreadable",
+                state="failed",
                 message=error_message,
                 error_kind=error_kind,
+                next_action="confirm_login",
+                browser_state=browser_state,
+                browser_label=browser_label,
                 resume_action=resume_action,
+                interrupts_workflow=True,
+                can_resume_client=False,
             )
+
+        browser_state, browser_label = self.pta_service.probe_browser()
         if success:
-            return AuthResult(
+            return AuthActionResult(
                 success=True,
-                session_state="readable",
+                state="ready",
                 message=message,
+                error_kind="",
+                next_action="none",
+                browser_state=browser_state,
+                browser_label=browser_label,
                 resume_action=resume_action,
+                interrupts_workflow=False,
+                can_resume_client=True,
             )
-        return AuthResult(
+
+        return AuthActionResult(
             success=False,
-            session_state="logging_in",
+            state="logging_in",
             message=message,
             error_kind="login_incomplete",
+            next_action="confirm_login",
+            browser_state=browser_state,
+            browser_label=browser_label,
             resume_action=resume_action,
+            interrupts_workflow=True,
+            can_resume_client=False,
         )

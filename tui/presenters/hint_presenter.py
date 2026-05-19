@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 from domain.enums import ModalState, OnboardingStep, ScreenMode
+from tui.presenters.modal_presenter import present_modal
+from tui.view_models import read_value
 
 
 def present_hint(state) -> str:
-    if state.modal_state == ModalState.API_CONFIG_MODAL:
-        return "Shift+Tab/Tab switch modal fields. Enter advances and saves on the last field. Esc closes the modal."
-    if state.modal_state == ModalState.PREFERENCES_MODAL:
-        return "Shift+Tab/Tab switch fields. Enter advances and saves on the last field. Esc closes the modal."
-    if state.modal_state == ModalState.START_RUN_CONFIRM:
-        return "Enter confirms the queue run. Esc cancels."
-    if state.modal_state in {ModalState.NOTICE, ModalState.EXECUTION_LOCKED}:
-        return "Esc closes the message."
+    modal = present_modal(state)
+    if modal is not None and modal.hint:
+        return modal.hint
+
+    snapshot = read_value(state, "hint_snapshot", default=None) or read_value(
+        getattr(state, "ui", None),
+        "hint_snapshot",
+        default=None,
+    )
+    if snapshot is not None:
+        message = read_value(snapshot, "message", "hint", "body", default="")
+        if message:
+            return str(message)
 
     if state.center_view == ScreenMode.ONBOARDING:
         if state.onboarding.step == OnboardingStep.API_CONFIG:

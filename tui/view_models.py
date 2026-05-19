@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass(slots=True)
@@ -44,3 +45,45 @@ class ModalViewModel:
     show_api_key_input: bool = False
     show_solver_profile_input: bool = False
     show_queue_concurrency_input: bool = False
+    hint: str = ""
+    input_ids: tuple[str, ...] = ()
+
+
+def read_value(source: object | None, *names: str, default: Any = None) -> Any:
+    if source is None:
+        return default
+    for name in names:
+        if isinstance(source, dict):
+            if name in source and source[name] is not None:
+                return source[name]
+            continue
+        try:
+            value = getattr(source, name)
+        except AttributeError:
+            continue
+        if value is not None:
+            return value
+    return default
+
+
+def read_items(source: object | None, *names: str) -> list[object]:
+    value = read_value(source, *names, default=None)
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    if isinstance(value, tuple):
+        return list(value)
+    return [value]
+
+
+def read_text_block(source: object | None, *names: str) -> str:
+    value = read_value(source, *names, default=None)
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        parts = [str(item) for item in value if str(item).strip()]
+        return "\n".join(parts)
+    return str(value)

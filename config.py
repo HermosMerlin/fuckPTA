@@ -1,4 +1,4 @@
-"""项目内本地安全配置管理。"""
+"""Project-local secure configuration and state management."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ _DEFAULT_SETTINGS: dict[str, Any] = {
     "BROWSER_HIDE_AFTER_LOGIN": True,
     "BROWSER_CHANNEL": "",
     "USER_PREFERENCES": {
-        "submission_policy": "review_required",
+        "submission_policy": "auto_submit",
         "retry_profile": "retry_3",
         "skip_accepted": True,
         "solver_mode": "conservative",
@@ -113,7 +113,9 @@ def _save_settings(settings: dict[str, Any]) -> None:
 def _load_secrets() -> dict[str, str]:
     _ensure_data_dir()
     if not secure_storage.is_supported():
-        raise RuntimeError("本项目使用 Windows DPAPI 保存本地加密凭据，因此当前仅支持 Windows。")
+        raise RuntimeError(
+            "This project stores local encrypted secrets with Windows DPAPI and currently supports Windows only."
+        )
 
     try:
         data = secure_storage.load_encrypted_json(SECRETS_PATH, {})
@@ -318,7 +320,9 @@ def purge_legacy_pta_credentials() -> None:
 def load_pta_session(default: Any = None) -> Any:
     _ensure_data_dir()
     if not secure_storage.is_supported():
-        raise RuntimeError("本项目使用 Windows DPAPI 保存本地加密会话，因此当前仅支持 Windows。")
+        raise RuntimeError(
+            "This project stores the PTA session with Windows DPAPI and currently supports Windows only."
+        )
 
     try:
         return secure_storage.load_encrypted_json(SESSION_PATH, default)

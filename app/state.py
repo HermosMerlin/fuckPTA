@@ -40,8 +40,11 @@ class HealthState:
         return {
             "missing": "missing",
             "readable": "ready",
+            "ready": "ready",
             "empty": "empty",
+            "expired": "expired",
             "unreadable": "broken",
+            "failed": "broken",
             "checking": "checking",
             "logging_in": "logging in",
         }.get(self.pta_session_state, self.pta_session_state)
@@ -50,8 +53,10 @@ class HealthState:
         return {
             "missing": "missing",
             "readable": "ready",
+            "ready": "ready",
             "empty": "empty",
             "unreadable": "broken",
+            "failed": "broken",
             "checking": "checking",
         }.get(self.api_state, self.api_state)
 
@@ -72,6 +77,7 @@ class OnboardingState:
     pending_auth_action: str | None = None
     last_auth_error_kind: str = ""
     last_auth_message: str = ""
+    auth_result: object | None = None
 
 
 @dataclass(slots=True)
@@ -103,6 +109,7 @@ class QueueState:
     pause_requested: bool = False
     auto_start_when_prepared: bool = False
     last_event_message: str = ""
+    snapshot: object | None = None
 
 
 @dataclass(slots=True)
@@ -115,6 +122,11 @@ class UiState:
     attempt_detail_mode: str = "result"
     status_animation_index: int = 0
     message: str = ""
+    health_snapshot: object | None = None
+    hint_snapshot: object | None = None
+    detail_snapshot: object | None = None
+    supplement_snapshot: object | None = None
+    left_action_card: object | None = None
 
 
 @dataclass(slots=True)
@@ -126,12 +138,16 @@ class DataState:
     problem_load_state_by_set: dict[str, str] = field(default_factory=dict)
     problem_load_error_by_set: dict[str, str] = field(default_factory=dict)
     loading_problem_set_id: str = ""
+    problem_set_cards: object | None = None
+    problem_cards_by_set: dict[str, object] = field(default_factory=dict)
+    attempt_list_snapshot: object | None = None
 
 
 @dataclass(slots=True)
 class ErrorState:
     last_user_visible_error: str = ""
     refresh_error: str = ""
+    ui_error: object | None = None
 
 
 @dataclass(slots=True)
