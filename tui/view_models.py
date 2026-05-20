@@ -101,3 +101,36 @@ def read_text_block(source: object | None, *names: str) -> str:
         parts = [str(item) for item in value if str(item).strip()]
         return "\n".join(parts)
     return str(value)
+
+
+def select_health_snapshot(state) -> object | None:
+    return getattr(getattr(state, "ui", None), "health_snapshot", None)
+
+
+def select_problem_set_cards(state) -> list[object] | None:
+    cards = getattr(getattr(state, "data", None), "problem_set_cards", None)
+    return cards if isinstance(cards, list) else None
+
+
+def select_problem_cards(state, set_id: str) -> list[object] | None:
+    cards_by_set = getattr(getattr(state, "data", None), "problem_cards_by_set", None)
+    if not isinstance(cards_by_set, dict) or not set_id:
+        return None
+    cards = cards_by_set.get(set_id)
+    return cards if isinstance(cards, list) else None
+
+
+def select_queue_snapshot(state) -> object | None:
+    return getattr(getattr(state, "queue", None), "snapshot", None)
+
+
+def select_attempt_list_snapshot(state) -> object | None:
+    return getattr(getattr(state, "data", None), "attempt_list_snapshot", None)
+
+
+def select_ui_error(state) -> object | None:
+    return getattr(getattr(state, "errors", None), "ui_error", None)
+
+
+def select_hint_snapshot(state) -> object | None:
+    return getattr(getattr(state, "ui", None), "hint_snapshot", None)

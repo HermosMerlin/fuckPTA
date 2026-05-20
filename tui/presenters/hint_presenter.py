@@ -5,7 +5,7 @@ from __future__ import annotations
 from domain.enums import ScreenMode
 from tui.presenters.modal_presenter import present_modal
 from tui.ui_text import is_startup_loading_screen, localize_text
-from tui.view_models import read_value
+from tui.view_models import read_value, select_hint_snapshot
 
 
 def present_hint(state) -> str:
@@ -13,7 +13,7 @@ def present_hint(state) -> str:
     if modal is not None and modal.hint:
         return modal.hint
 
-    snapshot = read_value(state, "hint_snapshot", default=None) or read_value(getattr(state, "ui", None), "hint_snapshot", default=None)
+    snapshot = select_hint_snapshot(state)
     if snapshot is not None:
         message = read_value(snapshot, "message", "hint", "body", default="")
         if message:

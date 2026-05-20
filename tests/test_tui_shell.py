@@ -7,7 +7,7 @@ from unittest.mock import patch
 from app.actions import action
 from app.state import HealthState
 from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, SubmissionResult, TaskItem, TaskRun, UserPreferences
-from domain.presentation import ApiHealth, BrowserHealth, HealthSnapshot, PtaHealth, RuntimeHealth
+from domain.presentation import ApiHealth, AttemptListSnapshot, AttemptView, BrowserHealth, HealthSnapshot, ProblemSetCardModel, PtaHealth, RuntimeHealth
 from tui.presenters.right_panel_presenter import present_detail_body
 
 TEXTUAL_AVAILABLE = importlib.util.find_spec("textual") is not None
@@ -115,6 +115,27 @@ def make_problem_set(set_id: str, name: str) -> ProblemSetSummary:
     )
 
 
+def make_problem_set_card(set_id: str, title: str) -> ProblemSetCardModel:
+    return ProblemSetCardModel(
+        problem_set_id=set_id,
+        raw_name=title,
+        display_title=title,
+        display_subtitle="Course / Teacher",
+        display_deadline="Due 2026-06-01 09:00",
+        deadline_state="upcoming",
+        deadline_sort_key="2026-06-01T09:00:00",
+        display_status="Active",
+        status_badge="active",
+        problem_count_label="2 problems",
+        course_name="C1",
+        teacher_name="T1",
+        deadline="2026-06-01T09:00:00",
+        problem_count=2,
+        status="active",
+        url=f"https://example.com/{set_id}",
+    )
+
+
 def make_task() -> TaskRun:
     problems = [
         ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a"),
@@ -217,7 +238,7 @@ if TEXTUAL_AVAILABLE:
             async with app.run_test(size=(120, 36)) as pilot:
                 await pilot.pause()
                 app.state.ui.health_snapshot = make_health_snapshot()
-                app.state.data.problem_sets = [make_problem_set("set-1", "One")]
+                app.state.data.problem_set_cards = [make_problem_set_card("set-1", "One")]
                 app._rebuild_all()
                 app.action_confirm()
                 self.assertEqual(app.state.center_view, "sets")
@@ -291,7 +312,28 @@ if TEXTUAL_AVAILABLE:
                     action(
                         "attempts.loaded",
                         attempts=[make_attempt(1), make_attempt(2)],
-                        attempt_list_snapshot=type("AttemptListSnapshot", (), {"attempts": []})(),
+                        attempt_list_snapshot=AttemptListSnapshot(
+                            task_id="task-1",
+                            item_id="item-1",
+                            problem_label="A",
+                            problem_title="Alpha",
+                            attempts=[
+                                AttemptView(
+                                    attempt_id="attempt-2",
+                                    version=2,
+                                    solver_mode="focused",
+                                    created_at="2026-05-20T12:00:00",
+                                    verdict="Wrong Answer",
+                                    verdict_badge="wrong_answer",
+                                    judge_feedback="Wrong Answer",
+                                    edit_summary="",
+                                    manually_edited=False,
+                                    code="int main(){return 2;}",
+                                    prompt="prompt",
+                                    selected=True,
+                                )
+                            ],
+                        ),
                         message="已加载尝试记录。",
                     )
                 )

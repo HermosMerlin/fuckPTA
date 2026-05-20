@@ -7,7 +7,21 @@ from app.commands import LoadProblemSetCommand, PrepareAttemptsViewCommand, Prep
 from app.reducer import reduce
 from app.state import AppState, HealthState
 from app_models import AttemptRecord, ProblemSummary, TaskItem, TaskRun, UserPreferences
-from domain.presentation import ApiHealth, BrowserHealth, HealthSnapshot, PtaHealth, RuntimeHealth
+from domain.presentation import (
+    ApiHealth,
+    AttemptListSnapshot,
+    AttemptView,
+    BrowserHealth,
+    CurrentRunState,
+    HealthSnapshot,
+    ProblemCardModel,
+    ProblemSetCardModel,
+    PtaHealth,
+    QueueItemView,
+    QueueSnapshot,
+    QueueSummary,
+    RuntimeHealth,
+)
 from usecases.auth import AuthResult
 from usecases.configuration import ConfigurationResult
 
@@ -23,6 +37,104 @@ def make_health_snapshot(api_state: str = "ready", pta_state: str = "ready") -> 
         pta=PtaHealth(state=pta_state, label=f"PTA {pta_state.title()}", detail="pta detail"),
         browser=BrowserHealth(state="hidden", label="Hidden Browser", detail="hidden"),
         runtime=RuntimeHealth(state="ready" if api_state == "ready" and pta_state == "ready" else "blocked", label="Runtime", detail="runtime detail"),
+    )
+
+
+def make_queue_snapshot(title: str = "Queue Snapshot") -> QueueSnapshot:
+    return QueueSnapshot(
+        task_id="task-1",
+        lifecycle="paused",
+        title=title,
+        summary=QueueSummary(total=1, accepted=0, failed=0, skipped=0, pending=0, running=1),
+        current=CurrentRunState(
+            item_id="item-1",
+            problem_label="A",
+            problem_title="Alpha",
+            stage="generating",
+            stage_label="Generating",
+            status="running",
+            next_action_label="resume",
+            attempt_count=1,
+        ),
+        items=[
+            QueueItemView(
+                item_id="item-1",
+                problem_id="p-1",
+                label="A",
+                title="Alpha",
+                status="running",
+                status_badge="Running",
+                stage="generating",
+                stage_label="Generating",
+                next_action_label="resume",
+                attempt_count=1,
+                blocking_issue_kind="",
+                is_current=True,
+                accepted=False,
+            )
+        ],
+        available_actions=["view_attempts"],
+        last_message="queue message",
+    )
+
+
+def make_attempt_snapshot() -> AttemptListSnapshot:
+    return AttemptListSnapshot(
+        task_id="task-1",
+        item_id="item-1",
+        problem_label="A",
+        problem_title="Alpha",
+        attempts=[
+            AttemptView(
+                attempt_id="attempt-2",
+                version=2,
+                solver_mode="focused",
+                created_at="2026-05-20T12:00:00",
+                verdict="Wrong Answer",
+                verdict_badge="wrong_answer",
+                judge_feedback="Wrong Answer",
+                edit_summary="",
+                manually_edited=False,
+                code="code 2",
+                prompt="prompt 2",
+                selected=True,
+            )
+        ],
+    )
+
+
+def make_problem_set_card(set_id: str, title: str) -> ProblemSetCardModel:
+    return ProblemSetCardModel(
+        problem_set_id=set_id,
+        raw_name=title,
+        display_title=title,
+        display_subtitle="Course / Teacher",
+        display_deadline="Due 2026-06-01 09:00",
+        deadline_state="upcoming",
+        deadline_sort_key="2026-06-01T09:00:00",
+        display_status="Active",
+        status_badge="active",
+        problem_count_label="1 problems",
+        course_name="Course",
+        teacher_name="Teacher",
+        deadline="2026-06-01T09:00:00",
+        problem_count=1,
+        status="active",
+        url=f"https://example.com/{set_id}",
+    )
+
+
+def make_problem_card(problem_id: str, title: str) -> ProblemCardModel:
+    return ProblemCardModel(
+        problem_id=problem_id,
+        label="A",
+        raw_title=title,
+        display_title=title,
+        display_status="Accepted",
+        status_badge="accepted",
+        accepted=True,
+        url=f"https://example.com/{problem_id}",
+        row_index=0,
     )
 
 
@@ -126,7 +238,7 @@ class ReducerTests(unittest.TestCase):
         self.assertIsInstance(commands[0], PrepareRunCommand)
 
         task = make_task()
-        queue_snapshot = type("QueueSnapshot", (), {"title": "Queue Snapshot"})()
+        queue_snapshot = make_queue_snapshot()
         next_state, commands = reduce(
             state,
             action("run.prepared", task=task, queue_snapshot=queue_snapshot, message="Prepared queue.", missing_cache={}),
@@ -257,7 +369,7 @@ class ReducerTests(unittest.TestCase):
         state = AppState()
         state.center_view = "queue"
         state.queue.current_task = make_task()
-        attempt_snapshot = type("AttemptListSnapshot", (), {"attempts": []})()
+        attempt_snapshot = make_attempt_snapshot()
         next_state, _ = reduce(
             state,
             action(
@@ -274,7 +386,7 @@ class ReducerTests(unittest.TestCase):
 
     def test_problem_set_refresh_completed_returns_to_home(self) -> None:
         state = AppState()
-        cards = [type("ProblemSetCardModel", (), {"problem_set_id": "set-1", "display_title": "Card One", "selected": False})()]
+        cards = [make_problem_set_card("set-1", "Card One")]
         next_state, _ = reduce(
             state,
             action(
@@ -291,7 +403,7 @@ class ReducerTests(unittest.TestCase):
 
     def test_problem_set_load_completed_writes_problem_cards(self) -> None:
         state = AppState()
-        cards = [type("ProblemCardModel", (), {"problem_id": "p-1", "display_title": "Alpha Card", "selected": False})()]
+        cards = [make_problem_card("p-1", "Alpha Card")]
         next_state, _ = reduce(
             state,
             action(
@@ -307,7 +419,7 @@ class ReducerTests(unittest.TestCase):
     def test_queue_event_writes_snapshot(self) -> None:
         state = AppState()
         task = make_task()
-        queue_snapshot = type("QueueSnapshot", (), {"title": "Event Snapshot"})()
+        queue_snapshot = make_queue_snapshot("Event Snapshot")
         next_state, _ = reduce(state, action("queue.event", task=task, queue_snapshot=queue_snapshot, message="已暂停。"))
         self.assertIs(next_state.queue.snapshot, queue_snapshot)
 

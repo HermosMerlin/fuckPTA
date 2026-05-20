@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from domain.enums import ModalState, ScreenMode
 from tui.ui_text import localize_text
-from tui.view_models import ModalViewModel, read_text_block, read_value
+from tui.view_models import ModalViewModel, read_text_block, read_value, select_ui_error
 
 
 def present_modal(state) -> ModalViewModel | None:
     modal_payload = read_value(getattr(state, "ui", None), "modal_payload", default={}) or {}
-    ui_error = read_value(state, "ui_error", default=None) or read_value(getattr(state, "errors", None), "ui_error", default=None)
-    ui_error_message = read_text_block(ui_error, "body", "message", "detail")
+    ui_error = select_ui_error(state)
+    ui_error_title = str(read_value(ui_error, "title", default="") or "")
+    ui_error_message = read_text_block(ui_error, "detail", "message", "body")
 
     if state.modal_state in {
         ModalState.NOTICE,
@@ -20,7 +21,7 @@ def present_modal(state) -> ModalViewModel | None:
         ModalState.API_CONFIG_MODAL,
         ModalState.PTA_LOGIN_CONFIRM_MODAL,
     }:
-        title = localize_text(read_value(modal_payload, "title", default="提示"))
+        title = localize_text(read_value(modal_payload, "title", default=ui_error_title or "提示"))
         body = localize_text(read_value(modal_payload, "body", default=ui_error_message or state.ui.notice_content))
         if state.modal_state == ModalState.EXECUTION_LOCKED and not body:
             body = localize_text(ui_error_message or state.ui.notice_content or "当前条件未满足，无法开始执行。")

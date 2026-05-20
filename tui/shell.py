@@ -54,7 +54,7 @@ from tui.presenters.modal_presenter import present_modal
 from tui.presenters.right_panel_presenter import present_right_panel
 from tui.presenters.status_presenter import present_status
 from tui.ui_text import is_startup_loading_screen
-from tui.view_models import ListRow
+from tui.view_models import ListRow, read_value, select_health_snapshot, select_problem_set_cards
 from usecases.auth import AuthUseCase
 from usecases.bootstrap import BootstrapUseCase
 from usecases.configuration import ConfigurationUseCase
@@ -1288,7 +1288,7 @@ class AppShell(App[None]):
             if not self._pta_ready():
                 self.dispatcher.dispatch(action("navigation.open_pta_login"))
                 return
-            if not (self.state.data.problem_sets or self.state.data.problem_set_cards):
+            if select_problem_set_cards(self.state) is None:
                 self.dispatcher.dispatch(
                     action(
                         "problem_sets.refresh.requested",
@@ -1307,13 +1307,13 @@ class AppShell(App[None]):
             return
 
     def _api_ready(self) -> bool:
-        snapshot = getattr(self.state.ui, "health_snapshot", None)
+        snapshot = select_health_snapshot(self.state)
         if snapshot is not None:
-            return str(getattr(getattr(snapshot, "api", None), "state", "")) == "ready"
-        return self.state.health.api_state == "readable"
+            return str(read_value(read_value(snapshot, "api", default=None), "state", default="")) == "ready"
+        return self.state.health.api_state in {"readable", "ready"}
 
     def _pta_ready(self) -> bool:
-        snapshot = getattr(self.state.ui, "health_snapshot", None)
+        snapshot = select_health_snapshot(self.state)
         if snapshot is not None:
-            return str(getattr(getattr(snapshot, "pta", None), "state", "")) == "ready"
-        return self.state.health.pta_session_state == "readable"
+            return str(read_value(read_value(snapshot, "pta", default=None), "state", default="")) == "ready"
+        return self.state.health.pta_session_state in {"readable", "ready"}

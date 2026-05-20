@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from domain.enums import ScreenMode
-from tui.view_models import read_value
+from tui.view_models import read_value, select_health_snapshot, select_problem_set_cards
 
 
 _EXACT_TEXT = {
@@ -164,6 +164,13 @@ def format_action_list(actions: list[object]) -> str:
     return "、".join(label for label in labels if label)
 
 
+def _health_state(state, branch: str, legacy_attr: str, default: str = "") -> str:
+    snapshot = select_health_snapshot(state)
+    if snapshot is not None:
+        return str(read_value(read_value(snapshot, branch, default=None), "state", default=default) or default)
+    return str(read_value(getattr(state, "health", None), legacy_attr, default=default) or default)
+
+
 def is_startup_loading_screen(state) -> bool:
     if getattr(state.onboarding, "active", False):
         return False
@@ -177,27 +184,11 @@ def is_startup_loading_screen(state) -> bool:
     if str(read_value(getattr(state, "errors", None), "refresh_error", default="") or "").strip():
         return False
 
-    snapshot = read_value(getattr(state, "ui", None), "health_snapshot", default=None)
+    snapshot = select_health_snapshot(state)
     runtime_state = str(read_value(read_value(snapshot, "runtime", default=None), "state", default="") or "")
-    api_state = str(
-        read_value(
-            read_value(snapshot, "api", default=None),
-            "state",
-            default=read_value(getattr(state, "health", None), "api_state", default=""),
-        )
-        or ""
-    )
-    pta_state = str(
-        read_value(
-            read_value(snapshot, "pta", default=None),
-            "state",
-            default=read_value(getattr(state, "health", None), "pta_session_state", default=""),
-        )
-        or ""
-    )
-    has_problem_sets = bool(read_value(getattr(state, "data", None), "problem_sets", default=None))
-    cards = read_value(getattr(state, "data", None), "problem_set_cards", default=None)
-    has_problem_set_cards = isinstance(cards, list) and bool(cards)
+    api_state = _health_state(state, "api", "api_state")
+    pta_state = _health_state(state, "pta", "pta_session_state")
+    cards = select_problem_set_cards(state)
 
     if str(getattr(state, "startup_phase", "")) == "booting":
         return True
@@ -205,29 +196,14 @@ def is_startup_loading_screen(state) -> bool:
         return True
     if api_state == "checking" or pta_state in {"checking", "logging_in"}:
         return True
-    if not has_problem_sets and not has_problem_set_cards and pta_state == "checking":
+    if cards is None and pta_state == "checking":
         return True
     return False
 
 
 def startup_progress_lines(state) -> list[str]:
-    snapshot = read_value(getattr(state, "ui", None), "health_snapshot", default=None)
-    api_state = str(
-        read_value(
-            read_value(snapshot, "api", default=None),
-            "state",
-            default=read_value(getattr(state, "health", None), "api_state", default="checking"),
-        )
-        or "checking"
-    )
-    pta_state = str(
-        read_value(
-            read_value(snapshot, "pta", default=None),
-            "state",
-            default=read_value(getattr(state, "health", None), "pta_session_state", default="checking"),
-        )
-        or "checking"
-    )
+    api_state = _health_state(state, "api", "api_state", default="checking")
+    pta_state = _health_state(state, "pta", "pta_session_state", default="checking")
     lines = ["正在启动，请稍候…"]
     if api_state == "checking":
         lines.append("正在检查 API 配置")
@@ -250,7 +226,7 @@ def startup_detail_text(state) -> str:
     lines = startup_progress_lines(state)
     runtime_detail = localize_text(
         read_value(
-            read_value(read_value(getattr(state, "ui", None), "health_snapshot", default=None), "runtime", default=None),
+            read_value(select_health_snapshot(state), "runtime", default=None),
             "detail",
             default=read_value(state, "message", default=""),
         )
@@ -261,7 +237,4 @@ def startup_detail_text(state) -> str:
 
 
 def _waiting_for_problem_sets(state, pta_state: str) -> bool:
-    has_problem_sets = bool(read_value(getattr(state, "data", None), "problem_sets", default=None))
-    cards = read_value(getattr(state, "data", None), "problem_set_cards", default=None)
-    has_problem_set_cards = isinstance(cards, list) and bool(cards)
-    return not has_problem_sets and not has_problem_set_cards and pta_state in {"checking", "ready"}
+    return select_problem_set_cards(state) is None and pta_state in {"checking", "ready"}

@@ -5,7 +5,16 @@ from __future__ import annotations
 from app_models import AttemptRecord
 from domain.enums import ScreenMode
 from tui.ui_text import is_startup_loading_screen, localize_text, startup_progress_lines
-from tui.view_models import CenterPanelViewModel, ListRow, read_items, read_text_block, read_value
+from tui.view_models import (
+    CenterPanelViewModel,
+    ListRow,
+    read_value,
+    select_attempt_list_snapshot,
+    select_health_snapshot,
+    select_problem_cards,
+    select_problem_set_cards,
+    select_queue_snapshot,
+)
 
 
 def present_center_panel(state) -> CenterPanelViewModel:
@@ -14,7 +23,7 @@ def present_center_panel(state) -> CenterPanelViewModel:
             title="正在启动",
             rows=[ListRow(line, row_id=f"startup-{index}", disabled=True) for index, line in enumerate(startup_progress_lines(state))],
             step_title="FuckPTA",
-            step_subtitle="正在检查环境并准备工作区",
+            step_subtitle="正在检查环境并准备工作区。",
             footer_summary="启动完成后进入首页。",
             is_loading_screen=True,
         )
@@ -44,24 +53,26 @@ def present_center_rows(state) -> list[ListRow]:
 
 
 def _present_home(state) -> CenterPanelViewModel:
-    rows: list[ListRow] = []
     api_ready = _api_ready(state)
     pta_ready = _pta_ready(state)
-
-    rows.append(ListRow(_home_api_label(state, api_ready), row_id="home-open-api"))
-    rows.append(ListRow(_home_login_label(state, pta_ready), row_id="home-open-login"))
-    rows.append(ListRow(_home_sets_label(state, api_ready, pta_ready), row_id="home-open-sets"))
-    if state.queue.current_task is not None:
+    cards_ready = select_problem_set_cards(state) is not None
+    has_queue = _queue_source(state) is not None
+    rows = [
+        ListRow(_home_api_label(api_ready), row_id="home-open-api"),
+        ListRow(_home_login_label(pta_ready), row_id="home-open-login"),
+        ListRow(_home_sets_label(api_ready, pta_ready, cards_ready), row_id="home-open-sets"),
+    ]
+    if has_queue:
         rows.append(ListRow("恢复上次任务", row_id="home-open-queue"))
     rows.append(ListRow("偏好设置", row_id="home-open-preferences"))
 
     return CenterPanelViewModel(
-        title=_home_title(state, api_ready, pta_ready),
+        title=_home_title(api_ready, pta_ready, has_queue, cards_ready),
         rows=rows,
         step_title="FuckPTA",
-        step_subtitle=_home_subtitle(state, api_ready, pta_ready),
+        step_subtitle=_home_subtitle(api_ready, pta_ready, has_queue, cards_ready),
         footer_summary="↑↓ 选择，Enter 进入，Esc 返回。",
-        preferred_index=_home_preferred_index(api_ready, pta_ready, state.queue.current_task is not None),
+        preferred_index=_home_preferred_index(api_ready, pta_ready, has_queue),
     )
 
 
@@ -171,26 +182,26 @@ def _present_attempts(state) -> CenterPanelViewModel:
     )
 
 
-def _home_title(state, api_ready: bool, pta_ready: bool) -> str:
+def _home_title(api_ready: bool, pta_ready: bool, has_queue: bool, cards_ready: bool) -> str:
     if not api_ready:
         return "先配置 API"
     if not pta_ready:
         return "先登录 PTA"
-    if state.queue.current_task is not None:
+    if has_queue:
         return "继续上次任务"
-    if state.data.problem_sets or state.data.problem_set_cards:
+    if cards_ready:
         return "进入题集列表"
     return "准备工作区"
 
 
-def _home_subtitle(state, api_ready: bool, pta_ready: bool) -> str:
+def _home_subtitle(api_ready: bool, pta_ready: bool, has_queue: bool, cards_ready: bool) -> str:
     if not api_ready:
         return "先保存 API Key 和模型配置。"
     if not pta_ready:
         return "先完成 PTA 登录，再进入题集。"
-    if state.queue.current_task is not None:
+    if has_queue:
         return "已有未完成队列，可以直接恢复。"
-    if state.data.problem_sets or state.data.problem_set_cards:
+    if cards_ready:
         return "环境已就绪，可以进入题集选择题目。"
     return "环境已就绪，先刷新题集。"
 
@@ -205,50 +216,60 @@ def _home_preferred_index(api_ready: bool, pta_ready: bool, has_queue: bool) -> 
     return 2
 
 
-def _home_api_label(state, api_ready: bool) -> str:
+def _home_api_label(api_ready: bool) -> str:
     if api_ready:
         return "API 配置"
     return "API 配置（未完成）"
 
 
-def _home_login_label(state, pta_ready: bool) -> str:
+def _home_login_label(pta_ready: bool) -> str:
     if pta_ready:
         return "PTA 登录（已完成）"
     return "PTA 登录（未完成）"
 
 
-def _home_sets_label(state, api_ready: bool, pta_ready: bool) -> str:
+def _home_sets_label(api_ready: bool, pta_ready: bool, cards_ready: bool) -> str:
     if not api_ready:
         return "题集列表（需先配置 API）"
     if not pta_ready:
         return "题集列表（需先登录 PTA）"
-    if state.data.problem_sets or state.data.problem_set_cards:
+    if cards_ready:
         return "题集列表"
-    return "题集列表（需要刷新）"
+    return "题集列表（需先刷新）"
 
 
 def _api_key_label(state) -> str:
-    runtime = getattr(state, "ui", None)
-    snapshot = read_value(runtime, "health_snapshot", default=None)
-    api_state = str(read_value(read_value(snapshot, "api", default=None), "state", default=state.health.api_state))
-    if api_state == "ready":
-        return "已保存"
-    return "未设置"
+    snapshot = select_health_snapshot(state)
+    if snapshot is not None:
+        api_state = str(read_value(read_value(snapshot, "api", default=None), "state", default="") or "")
+    else:
+        api_state = str(state.health.api_state or "")
+    return "已保存" if api_state == "ready" else "未设置"
 
 
 def _api_config_subtitle(state) -> str:
-    snapshot = read_value(getattr(state, "ui", None), "health_snapshot", default=None)
-    api_state = localize_text(read_value(read_value(snapshot, "api", default=None), "state", default=state.health.api_state))
-    api_detail = localize_text(read_value(read_value(snapshot, "api", default=None), "detail", default=state.health.api_message))
+    snapshot = select_health_snapshot(state)
+    if snapshot is not None:
+        api = read_value(snapshot, "api", default=None)
+        api_state = localize_text(read_value(api, "state", default=""))
+        api_detail = localize_text(read_value(api, "detail", default=""))
+    else:
+        api_state = localize_text(state.health.api_state)
+        api_detail = localize_text(state.health.api_message)
     if api_detail:
         return f"API 状态：{api_state} · {api_detail}"
     return f"API 状态：{api_state}"
 
 
 def _pta_login_subtitle(state, ready: bool) -> str:
-    snapshot = read_value(getattr(state, "ui", None), "health_snapshot", default=None)
-    pta_state = localize_text(read_value(read_value(snapshot, "pta", default=None), "state", default=state.health.pta_session_state))
-    pta_detail = localize_text(read_value(read_value(snapshot, "pta", default=None), "detail", default=state.health.pta_message))
+    snapshot = select_health_snapshot(state)
+    if snapshot is not None:
+        pta = read_value(snapshot, "pta", default=None)
+        pta_state = localize_text(read_value(pta, "state", default=""))
+        pta_detail = localize_text(read_value(pta, "detail", default=""))
+    else:
+        pta_state = localize_text(state.health.pta_session_state)
+        pta_detail = localize_text(state.health.pta_message)
     if ready:
         return f"当前已登录 · {pta_detail or pta_state}"
     if pta_detail:
@@ -261,138 +282,132 @@ def _field_row_text(label: str, value: object) -> str:
     return f"{label}：{text or '未设置'}"
 
 
-def _problem_set_source(state) -> object | None:
-    return read_value(getattr(state, "data", None), "problem_set_cards", default=None) or read_value(getattr(state, "data", None), "problem_sets", default=None)
+def _problem_set_source(state) -> tuple[str, object | None]:
+    cards = select_problem_set_cards(state)
+    if cards is not None:
+        return "cards", cards
+    legacy_sets = getattr(getattr(state, "data", None), "problem_sets", None)
+    if isinstance(legacy_sets, list):
+        return "legacy", legacy_sets
+    return "none", None
 
 
-def _problem_source(state) -> object | None:
-    problem_cards_by_set = read_value(getattr(state, "data", None), "problem_cards_by_set", default=None)
-    if isinstance(problem_cards_by_set, dict):
-        return problem_cards_by_set.get(state.current_problem_set_id)
-    cache = read_value(getattr(state, "data", None), "problem_cache", default=None)
+def _problem_source(state) -> tuple[str, object | None]:
+    cards = select_problem_cards(state, state.current_problem_set_id)
+    if cards is not None:
+        return "cards", cards
+    cache = getattr(getattr(state, "data", None), "problem_cache", None)
     if isinstance(cache, dict):
-        return cache.get(state.current_problem_set_id)
-    return None
+        return "legacy", cache.get(state.current_problem_set_id, [])
+    return "none", None
 
 
 def _queue_source(state) -> object | None:
-    return read_value(getattr(state, "queue", None), "snapshot", "queue_snapshot", default=None) or state.queue.current_task
+    snapshot = select_queue_snapshot(state)
+    if snapshot is not None:
+        return snapshot
+    return state.queue.current_task
 
 
 def _attempt_source(state) -> object | None:
-    return read_value(getattr(state, "data", None), "attempt_list_snapshot", default=None) or read_value(getattr(state, "data", None), "attempts_for_current_item", default=None)
+    snapshot = select_attempt_list_snapshot(state)
+    if snapshot is not None:
+        return snapshot
+    return state.data.attempts_for_current_item
 
 
 def _problem_set_rows(state) -> list[ListRow]:
-    source = _problem_set_source(state)
-    rows: list[ListRow] = []
-    if source is not None:
-        items = read_items(source, "cards", "rows", "items")
-        if not items and isinstance(source, list):
-            items = list(source)
-        for item in items:
-            prompt = _problem_set_prompt(item)
-            if prompt:
-                rows.append(
-                    ListRow(
-                        prompt,
-                        payload=item,
-                        row_id=str(read_value(item, "row_id", "problem_set_id", "id", default="")),
-                        disabled=bool(read_value(item, "disabled", default=False)),
-                    )
-                )
-        if rows:
-            return rows
-    for item in state.data.problem_sets:
-        rows.append(ListRow(item.name, payload=item, row_id=item.problem_set_id))
-    return rows
+    source_kind, source = _problem_set_source(state)
+    if source_kind == "cards" and isinstance(source, list):
+        rows: list[ListRow] = []
+        for item in source:
+            row = _present_problem_set_card_row(item)
+            if row is not None:
+                rows.append(row)
+        return rows
+    if source_kind == "legacy" and isinstance(source, list):
+        rows: list[ListRow] = []
+        for item in source:
+            selected = item.problem_set_id in state.selected_sets or bool(state.selected_problems_by_set.get(item.problem_set_id))
+            prefix = "[x]" if selected else "[ ]"
+            rows.append(ListRow(f"{prefix} {item.name}".strip(), payload=item, row_id=item.problem_set_id))
+        return rows
+    return []
 
 
 def _problem_rows(state) -> list[ListRow]:
-    source = _problem_source(state)
-    rows: list[ListRow] = []
-    if source is not None:
-        items = read_items(source, "cards", "rows", "items")
-        if not items and isinstance(source, list):
-            items = list(source)
-        for item in items:
-            prompt = _problem_prompt(item)
-            if prompt:
-                rows.append(
-                    ListRow(
-                        prompt,
-                        payload=item,
-                        row_id=str(read_value(item, "row_id", "problem_id", "id", default="")),
-                        disabled=bool(read_value(item, "disabled", default=False)),
-                    )
+    source_kind, source = _problem_source(state)
+    if source_kind == "cards" and isinstance(source, list):
+        rows: list[ListRow] = []
+        for item in source:
+            rows.append(
+                ListRow(
+                    _problem_prompt_card(item),
+                    payload=item,
+                    row_id=str(read_value(item, "problem_id", default="")),
                 )
-        if rows:
-            return rows
-    for item in state.data.problem_cache.get(state.current_problem_set_id, []):
-        selected = bool(read_value(item, "selected", default=False))
-        rows.append(ListRow(_problem_prompt(item, selected=selected), payload=item, row_id=item.problem_id))
-    return rows
+            )
+        return rows
+    if source_kind == "legacy" and isinstance(source, list):
+        rows: list[ListRow] = []
+        selected_ids = state.selected_problems_by_set.get(state.current_problem_set_id, set())
+        for item in source:
+            selected = item.problem_id in selected_ids or state.current_problem_set_id in state.selected_sets
+            rows.append(ListRow(_problem_prompt_legacy(item, selected=selected), payload=item, row_id=item.problem_id))
+        return rows
+    return []
 
 
 def _queue_rows(state) -> list[ListRow]:
-    source = _queue_source(state)
-    if source is None:
-        return []
-    items = read_items(source, "items", "cards", "rows")
-    if not items and isinstance(source, list):
-        items = list(source)
-    if not items:
-        return []
-
-    selected_index = 0
-    explicit_current_index = read_value(source, "current_index", "selected_index", default=None)
-    if explicit_current_index is not None:
-        selected_index = max(0, int(explicit_current_index))
-    elif source is state.queue.current_task:
-        selected_index = max(0, int(state.queue.current_task.current_index))
-
-    rows: list[ListRow] = []
-    for index, item in enumerate(items):
-        prompt = _queue_prompt(item, is_current=index == selected_index)
-        if prompt:
-            rows.append(
-                ListRow(
-                    prompt,
-                    payload=item,
-                    row_id=str(read_value(item, "row_id", "item_id", "id", default=str(index))),
-                    disabled=bool(read_value(item, "disabled", default=False)),
-                )
+    snapshot = select_queue_snapshot(state)
+    if snapshot is not None:
+        items = read_value(snapshot, "items", default=[]) or []
+        current_item_id = str(read_value(read_value(snapshot, "current", default=None), "item_id", default="") or "")
+        rows = [
+            ListRow(
+                _queue_prompt_snapshot_item(item, is_current=bool(read_value(item, "is_current", default=False)) or str(read_value(item, "item_id", default="")) == current_item_id),
+                payload=item,
+                row_id=str(read_value(item, "item_id", default="")),
             )
+            for item in items
+        ]
+        if _queue_submit_available(snapshot):
+            rows.append(ListRow("提交当前版本", row_id="queue-submit-current"))
+        return rows
 
-    if _queue_submit_available(source):
+    task = state.queue.current_task
+    if task is None:
+        return []
+    rows: list[ListRow] = []
+    for index, item in enumerate(task.items):
+        rows.append(
+            ListRow(
+                _queue_prompt_legacy(item, is_current=index == task.current_index),
+                payload=item,
+                row_id=item.item_id,
+            )
+        )
+    if _queue_submit_available(task):
         rows.append(ListRow("提交当前版本", row_id="queue-submit-current"))
     return rows
 
 
 def _attempt_rows(state) -> list[ListRow]:
-    source = _attempt_source(state)
-    if source is None:
-        return []
-    items = read_items(source, "attempts", "rows", "items")
-    if not items and isinstance(source, list):
-        items = list(source)
-    if items and items is not state.data.attempts_for_current_item:
-        rows = []
+    snapshot = select_attempt_list_snapshot(state)
+    if snapshot is not None:
+        attempts = read_value(snapshot, "attempts", default=[]) or []
         selected_index = max(0, state.center_index(ScreenMode.ATTEMPTS))
-        for index, item in enumerate(items):
-            prompt = _attempt_prompt(item, is_selected=index == selected_index)
-            if prompt:
-                rows.append(
-                    ListRow(
-                        prompt,
-                        payload=item,
-                        row_id=str(read_value(item, "row_id", "attempt_id", "id", default=str(index))),
-                        disabled=bool(read_value(item, "disabled", default=False)),
-                    )
-                )
-        if rows:
-            return rows
-    return [_present_attempt_row(state, attempt) for attempt in state.data.attempts_for_current_item]
+        return [
+            ListRow(
+                _attempt_prompt_snapshot_item(item, is_selected=index == selected_index),
+                payload=item,
+                row_id=str(read_value(item, "attempt_id", default=str(index))),
+            )
+            for index, item in enumerate(attempts)
+        ]
+
+    attempts = state.data.attempts_for_current_item
+    return [_present_attempt_row(state, attempt) for attempt in attempts]
 
 
 def _present_attempt_row(state, attempt: AttemptRecord) -> ListRow:
@@ -405,42 +420,43 @@ def _present_attempt_row(state, attempt: AttemptRecord) -> ListRow:
     return ListRow(f"{marker} v{attempt.version} [{result}]{edited}", payload=attempt, row_id=attempt.attempt_id)
 
 
-def _problem_set_prompt(item: object) -> str:
-    explicit = read_text_block(item, "display_text", "row_text", "prompt")
-    if explicit:
-        return localize_text(explicit)
-    title = str(read_value(item, "display_title", "name", "title", "label", default="")).strip()
+def _present_problem_set_card_row(item: object) -> ListRow | None:
+    row_id = str(read_value(item, "problem_set_id", default="")).strip()
+    title = str(read_value(item, "display_title", default="")).strip()
+    if not row_id or not title:
+        return None
     subtitle = localize_text(read_value(item, "display_subtitle", default=""))
     deadline = localize_text(read_value(item, "display_deadline", default=""))
     status = localize_text(read_value(item, "display_status", default=""))
     prefix = "[x]" if bool(read_value(item, "selected", default=False)) else "[ ]"
     compact = " | ".join(part for part in (subtitle, deadline, status) if part)
-    return f"{prefix} {title}" + (f"  |  {compact}" if compact else "")
+    prompt = f"{prefix} {title}" + (f"  |  {compact}" if compact else "")
+    return ListRow(prompt, payload=item, row_id=row_id)
 
 
-def _problem_prompt(item: object, *, selected: bool = False) -> str:
-    explicit = read_text_block(item, "display_text", "row_text")
-    if explicit:
-        return localize_text(explicit)
-    label = str(read_value(item, "label", "problem_label", default="")).strip()
-    title = str(read_value(item, "display_title", "title", "problem_title", "name", default="")).strip()
+def _problem_prompt_card(item: object) -> str:
+    label = str(read_value(item, "label", default="")).strip()
+    title = str(read_value(item, "display_title", default="")).strip()
     status = localize_text(read_value(item, "display_status", default=""))
-    prefix = "[x]" if selected or bool(read_value(item, "selected", default=False)) else "[ ]"
+    prefix = "[x]" if bool(read_value(item, "selected", default=False)) else "[ ]"
     body = f"{prefix} {label} {title}".strip()
     return body + (f"  |  {status}" if status else "")
 
 
-def _queue_prompt(item: object, *, is_current: bool) -> str:
-    explicit = read_text_block(item, "display_text", "row_text")
-    if explicit:
-        return localize_text(explicit)
-    problem = read_value(item, "problem", default=None)
-    label = str(read_value(item, "label", "problem_label", default=read_value(problem, "label", "problem_label", default="")) or "").strip()
-    title = str(read_value(item, "title", "display_title", "problem_title", default=read_value(problem, "title", "problem_title", default="")) or "").strip()
+def _problem_prompt_legacy(item: object, *, selected: bool) -> str:
+    prefix = "[x]" if selected else "[ ]"
+    body = f"{prefix} {getattr(item, 'label', '')} {getattr(item, 'title', '')}".strip()
+    status = localize_text(getattr(item, "status_text", ""))
+    return body + (f"  |  {status}" if status else "")
+
+
+def _queue_prompt_snapshot_item(item: object, *, is_current: bool) -> str:
+    label = str(read_value(item, "label", default="")).strip()
+    title = str(read_value(item, "title", default="")).strip()
     stage = localize_text(read_value(item, "stage_label", default=""))
-    status = localize_text(read_value(item, "status_badge", "status_label", "status", default=""))
+    status = localize_text(read_value(item, "status_badge", default=read_value(item, "status", default="")))
     attempts = read_value(item, "attempt_count", default=None)
-    body = f"{label} {title}".strip() or str(read_value(item, "name", "id", default="")).strip()
+    body = f"{label} {title}".strip() or str(read_value(item, "item_id", default="")).strip()
     prefix = ">" if is_current else " "
     suffix_parts = [part for part in (status, stage) if part]
     if attempts not in {None, ""}:
@@ -448,22 +464,28 @@ def _queue_prompt(item: object, *, is_current: bool) -> str:
     return f"{prefix} {body}" + (f"  |  {' | '.join(suffix_parts)}" if suffix_parts else "")
 
 
-def _attempt_prompt(item: object, *, is_selected: bool) -> str:
-    explicit = read_text_block(item, "display_text", "row_text")
-    if explicit:
-        return localize_text(explicit)
+def _queue_prompt_legacy(item: object, *, is_current: bool) -> str:
+    label = str(getattr(getattr(item, "problem", None), "label", "")).strip()
+    title = str(getattr(getattr(item, "problem", None), "title", "")).strip()
+    stage = localize_text(getattr(item, "current_stage_label", ""))
+    status = localize_text(getattr(item, "status", ""))
+    attempts = getattr(item, "attempt_count", 0)
+    prefix = ">" if is_current else " "
+    suffix_parts = [part for part in (status, stage) if part]
+    suffix_parts.append(f"尝试 {attempts}")
+    return f"{prefix} {label} {title}".strip() + (f"  |  {' | '.join(part for part in suffix_parts if part)}" if suffix_parts else "")
+
+
+def _attempt_prompt_snapshot_item(item: object, *, is_selected: bool) -> str:
     version = read_value(item, "version", default=None)
-    result = read_value(item, "verdict", "result_kind", "status", default=None)
-    if result is None:
-        submission_result = read_value(item, "submission_result", default=None)
-        result = read_value(submission_result, "kind", default="generated")
+    verdict = localize_text(read_value(item, "verdict", default="generated"))
     edited = bool(read_value(item, "manually_edited", default=False))
     marker = ">" if is_selected else " "
     parts = [marker]
     if version is not None:
         parts.append(f"v{version}")
-    if result:
-        parts.append(f"[{localize_text(result)}]")
+    if verdict:
+        parts.append(f"[{verdict}]")
     if edited:
         parts.append("已编辑")
     return " ".join(part for part in parts if part).strip()
@@ -471,18 +493,17 @@ def _attempt_prompt(item: object, *, is_selected: bool) -> str:
 
 def _problem_step_subtitle(state) -> str:
     set_card = _current_problem_set_card(state)
-    title = ""
     if set_card is not None:
-        title = str(read_value(set_card, "display_title", "raw_name", default="")).strip()
-    elif state.current_problem_set_id:
-        title = state.current_problem_set_id
-    if title:
-        return f"当前题集：{title}"
+        title = str(read_value(set_card, "display_title", default="")).strip()
+        if title:
+            return f"当前题集：{title}"
+    if state.current_problem_set_id:
+        return f"当前题集：{state.current_problem_set_id}"
     return "在当前题集中选择题目。"
 
 
 def _current_problem_set_card(state) -> object | None:
-    cards = read_value(getattr(state, "data", None), "problem_set_cards", default=None)
+    cards = select_problem_set_cards(state)
     if not isinstance(cards, list):
         return None
     if state.center_view == ScreenMode.SETS:
@@ -496,13 +517,17 @@ def _current_problem_set_card(state) -> object | None:
 
 
 def _api_ready(state) -> bool:
-    snapshot = read_value(getattr(state, "ui", None), "health_snapshot", default=None)
-    return str(read_value(read_value(snapshot, "api", default=None), "state", default=state.health.api_state)) == "ready"
+    snapshot = select_health_snapshot(state)
+    if snapshot is not None:
+        return str(read_value(read_value(snapshot, "api", default=None), "state", default="")) == "ready"
+    return state.health.api_state in {"readable", "ready"}
 
 
 def _pta_ready(state) -> bool:
-    snapshot = read_value(getattr(state, "ui", None), "health_snapshot", default=None)
-    return str(read_value(read_value(snapshot, "pta", default=None), "state", default=state.health.pta_session_state)) == "ready"
+    snapshot = select_health_snapshot(state)
+    if snapshot is not None:
+        return str(read_value(read_value(snapshot, "pta", default=None), "state", default="")) == "ready"
+    return state.health.pta_session_state in {"readable", "ready"}
 
 
 def _queue_submit_available(source: object | None) -> bool:
@@ -511,5 +536,6 @@ def _queue_submit_available(source: object | None) -> bool:
     actions = read_value(source, "available_actions", default=None) or []
     if isinstance(actions, (list, tuple)) and "submit_current" in [str(item) for item in actions]:
         return True
-    current = read_value(source, "current", default=None) or source
+    current_method = getattr(source, "current_item", None)
+    current = current_method() if callable(current_method) else read_value(source, "current", default=None) or source
     return bool(read_value(current, "last_attempt_id", default="")) and str(read_value(current, "status", default="")) not in {"accepted", "skipped"}
