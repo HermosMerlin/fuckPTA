@@ -230,6 +230,7 @@ class PresenterTests(unittest.TestCase):
         state.queue.current_task.current_index = 2
         state.queue.snapshot = make_queue_snapshot()
         state.data.current_attempt_preview = "int main(){return 42;}"
+        state.data.current_attempt_preview_item_id = state.queue.current_task.items[2].item_id
 
         panel = present_right_panel(state)
 
@@ -282,6 +283,19 @@ class PresenterTests(unittest.TestCase):
         self.assertIn("当前题目：C Gamma", panel.detail_body)
         self.assertNotIn("当前题目：B Problem 2", panel.detail_body)
         self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-run"])
+
+    def test_queue_right_panel_does_not_show_stale_attempt_preview(self) -> None:
+        state = AppState()
+        state.center_view = "queue"
+        state.queue.current_task = make_task()
+        state.queue.current_task.current_index = 2
+        state.data.current_attempt_preview = "stale code from another item"
+        state.data.current_attempt_preview_item_id = state.queue.current_task.items[1].item_id
+        state.data.current_attempt_preview_attempt_id = "attempt-other"
+
+        panel = present_right_panel(state)
+
+        self.assertNotIn("stale code from another item", panel.detail_body)
 
     def test_right_panel_home_is_information_only(self) -> None:
         state = AppState()

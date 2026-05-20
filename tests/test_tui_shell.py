@@ -25,6 +25,7 @@ class FakeStore:
         self.task = task
         self.attempts_by_item = attempts_by_item or {}
         self.problem_set_cache_cleared = False
+        self.load_attempts_calls: list[tuple[str, str | None]] = []
 
     def load_preferences(self) -> UserPreferences:
         return UserPreferences()
@@ -61,6 +62,7 @@ class FakeStore:
         return attempt
 
     def load_attempts(self, task_id: str, item_id: str | None = None):
+        self.load_attempts_calls.append((task_id, item_id))
         if item_id is None:
             return []
         return list(self.attempts_by_item.get(item_id, []))
@@ -424,6 +426,47 @@ if TEXTUAL_AVAILABLE:
                 self.assertEqual(app.state.center_index("queue"), 2)
                 self.assertEqual(app.query_one("#center-list").highlighted, 2)
                 self.assertIn("return 2", str(app.query_one("#detail-body").content))
+
+        async def test_queue_preview_cache_skips_reloading_current_attempt(self) -> None:
+            task = make_task()
+            task.current_index = 2
+            task.items[2].last_attempt_id = "attempt-final"
+            attempts = [make_attempt(2, item_id=task.items[2].item_id)]
+            attempts[0].attempt_id = "attempt-final"
+            store = FakeStore(task=task, attempts_by_item={task.items[2].item_id: attempts})
+            app = self.build_app(store)
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.snapshot = make_queue_snapshot(current_index=2, lifecycle="paused")
+                app.state.center_view = "queue"
+
+                app._on_state_changed(app.state, None)
+                app._on_state_changed(app.state, None)
+
+                self.assertEqual(store.load_attempts_calls, [(task.task_id, task.items[2].item_id)])
+                self.assertEqual(app.state.data.current_attempt_preview_item_id, task.items[2].item_id)
+                self.assertEqual(app.state.data.current_attempt_preview_attempt_id, "attempt-final")
+
+        async def test_queue_preview_skips_attempt_load_for_unstarted_item(self) -> None:
+            task = make_task()
+            task.current_index = 0
+            task.items[0].attempt_count = 0
+            task.items[0].last_attempt_id = ""
+            store = FakeStore(task=task)
+            app = self.build_app(store)
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.snapshot = make_queue_snapshot(current_index=0, lifecycle="ready")
+                app.state.center_view = "queue"
+
+                app._on_state_changed(app.state, None)
+
+                self.assertEqual(store.load_attempts_calls, [])
+                self.assertEqual(app.state.data.current_attempt_preview_item_id, task.items[0].item_id)
 
         async def test_queue_space_submits_review_ready_item(self) -> None:
             task = make_task()

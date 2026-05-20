@@ -637,16 +637,19 @@ class AppShell(App[None]):
     def _refresh_current_attempt_preview(self) -> None:
         task = self.state.queue.current_task
         if task is None:
-            self.state.data.current_attempt_preview = ""
-            self.state.data.current_attempt_preview_item_id = ""
-            self.state.data.current_attempt_preview_attempt_id = ""
+            self._set_current_attempt_preview("", item_id="", attempt_id="")
             return
 
         item = task.current_item()
         if item is None:
-            self.state.data.current_attempt_preview = ""
-            self.state.data.current_attempt_preview_item_id = ""
-            self.state.data.current_attempt_preview_attempt_id = ""
+            self._set_current_attempt_preview("", item_id="", attempt_id="")
+            return
+
+        if self._current_attempt_preview_matches(item):
+            return
+
+        if not item.last_attempt_id and not item.attempt_count:
+            self._set_current_attempt_preview("", item_id=item.item_id, attempt_id="")
             return
 
         attempts = self.workflow.load_attempts_for_item(task, item)
@@ -656,14 +659,28 @@ class AppShell(App[None]):
         if attempt is None and attempts:
             attempt = attempts[-1]
         if attempt is None:
-            self.state.data.current_attempt_preview = ""
-            self.state.data.current_attempt_preview_item_id = item.item_id
-            self.state.data.current_attempt_preview_attempt_id = ""
+            self._set_current_attempt_preview("", item_id=item.item_id, attempt_id="")
             return
 
-        self.state.data.current_attempt_preview = (attempt.code or attempt.judge_feedback or "").strip()
-        self.state.data.current_attempt_preview_item_id = item.item_id
-        self.state.data.current_attempt_preview_attempt_id = attempt.attempt_id
+        self._set_current_attempt_preview(
+            (attempt.code or attempt.judge_feedback or "").strip(),
+            item_id=item.item_id,
+            attempt_id=attempt.attempt_id,
+        )
+
+    def _current_attempt_preview_matches(self, item) -> bool:
+        data = self.state.data
+        if data.current_attempt_preview_item_id != item.item_id:
+            return False
+        target_attempt_id = str(getattr(item, "last_attempt_id", "") or "")
+        if target_attempt_id:
+            return data.current_attempt_preview_attempt_id == target_attempt_id
+        return True
+
+    def _set_current_attempt_preview(self, preview: str, *, item_id: str, attempt_id: str) -> None:
+        self.state.data.current_attempt_preview = preview
+        self.state.data.current_attempt_preview_item_id = item_id
+        self.state.data.current_attempt_preview_attempt_id = attempt_id
 
     def _command_submit_current(self):
         task = self.state.queue.current_task
