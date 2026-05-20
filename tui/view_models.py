@@ -129,6 +129,10 @@ def select_attempt_list_snapshot(state) -> object | None:
 
 
 def select_queue_current_index(state) -> int | None:
+    task = getattr(getattr(state, "queue", None), "current_task", None)
+    if task is not None:
+        return max(0, int(getattr(task, "current_index", 0)))
+
     snapshot = select_queue_snapshot(state)
     if snapshot is not None:
         current = read_value(snapshot, "current", default=None)
@@ -143,10 +147,7 @@ def select_queue_current_index(state) -> int | None:
                 return index
         return 0 if items else None
 
-    task = getattr(getattr(state, "queue", None), "current_task", None)
-    if task is None:
-        return None
-    return max(0, int(getattr(task, "current_index", 0)))
+    return None
 
 
 def select_queue_lifecycle(state) -> str:

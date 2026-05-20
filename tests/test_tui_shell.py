@@ -103,7 +103,11 @@ class FakeConfigService:
 
 
 class InlineRunner:
+    def __init__(self) -> None:
+        self.submissions: list[dict[str, object]] = []
+
     def submit(self, group, work, post_result, *, concurrency: int = 1) -> None:
+        self.submissions.append({"group": group, "concurrency": concurrency})
         result = work()
         if result is None:
             return
@@ -366,9 +370,101 @@ if TEXTUAL_AVAILABLE:
                 app.state.queue.snapshot = make_queue_snapshot(current_index=2, lifecycle="paused")
                 app.state.center_view = "queue"
                 app._on_state_changed(app.state, None)
-                self.assertEqual(app.state.center_index("queue"), 1)
-                self.assertEqual(app.query_one("#center-list").highlighted, 1)
+                self.assertEqual(app.state.center_index("queue"), 2)
+                self.assertEqual(app.query_one("#center-list").highlighted, 2)
                 self.assertIn("return 2", str(app.query_one("#detail-body").content))
+
+        async def test_queue_space_submits_review_ready_item(self) -> None:
+            task = make_task()
+            task.current_index = 1
+            task.items[1].last_attempt_id = "attempt-ready"
+            store = FakeStore(task=task)
+            app = self.build_app(store)
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.snapshot = make_queue_snapshot(current_index=1, lifecycle="paused")
+                app.state.center_view = "queue"
+                app._rebuild_all()
+
+                with patch.object(app.queue_usecase, "submit_current") as submit_current:
+                    submit_current.return_value = type(
+                        "Event",
+                        (),
+                        {"task": task, "message": "submitted", "item": task.items[1], "attempt": None},
+                    )()
+                    await pilot.press("space")
+                    await pilot.pause()
+
+                submit_current.assert_called_once_with(task)
+
+        async def test_queue_space_starts_queue_when_no_review_ready_item(self) -> None:
+            task = make_task()
+            task.current_index = 2
+            app = self.build_app(FakeStore(task=task))
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.snapshot = make_queue_snapshot(current_index=2, lifecycle="paused")
+                app.state.center_view = "queue"
+                app._rebuild_all()
+
+                with patch.object(app.queue_usecase, "run_queue") as run_queue:
+                    run_queue.return_value = type(
+                        "Plan",
+                        (),
+                        {
+                            "event": type(
+                                "Event",
+                                (),
+                                {"task": task, "message": "continued", "item": task.items[2], "attempt": None},
+                            )(),
+                            "concurrency": 1,
+                        },
+                    )()
+                    await pilot.press("space")
+                    await pilot.pause()
+
+                run_queue.assert_called_once()
+
+        async def test_queue_selection_keeps_detail_and_space_on_same_item(self) -> None:
+            task = make_task()
+            task.current_index = 1
+            task.items[1].last_attempt_id = "attempt-ready"
+            app = self.build_app(FakeStore(task=task))
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.snapshot = make_queue_snapshot(current_index=1, lifecycle="paused")
+                app.state.center_view = "queue"
+                app._on_state_changed(app.state, None)
+
+                app.action_move_down()
+                await pilot.pause()
+                self.assertEqual(task.current_index, 2)
+                self.assertIn("C Gamma", str(app.query_one("#detail-body").content))
+                self.assertNotIn("B Problem 2", str(app.query_one("#detail-body").content))
+
+                with patch.object(app.queue_usecase, "run_queue") as run_queue:
+                    run_queue.return_value = type(
+                        "Plan",
+                        (),
+                        {
+                            "event": type(
+                                "Event",
+                                (),
+                                {"task": task, "message": "continued", "item": task.items[2], "attempt": None},
+                            )(),
+                            "concurrency": 1,
+                        },
+                    )()
+                    await pilot.press("space")
+                    await pilot.pause()
+
+                run_queue.assert_called_once()
 
         async def test_queue_enter_does_not_open_attempts_page(self) -> None:
             task = make_task()
@@ -431,13 +527,13 @@ if TEXTUAL_AVAILABLE:
                 self.assertEqual(app.center_rows[0].row_id, "startup-0")
                 self.assertIn("正在启动", app.center_rows[0].prompt)
 
-        async def test_right_rows_stay_empty(self) -> None:
+        async def test_queue_right_rows_show_keyboard_actions(self) -> None:
             app = self.build_app(FakeStore())
             async with app.run_test(size=(120, 36)) as pilot:
                 await pilot.pause()
                 app.state.center_view = "queue"
                 app._rebuild_all()
-                self.assertEqual(app.right_rows, [])
+                self.assertEqual([row.row_id for row in app.right_rows], ["queue-action-primary", "queue-action-pause"])
                 self.assertEqual(app.state.focus_region, "center")
 else:
     class AppShellTests(unittest.TestCase):

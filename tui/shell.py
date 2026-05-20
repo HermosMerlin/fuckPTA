@@ -59,7 +59,6 @@ from tui.view_models import (
     read_value,
     select_health_snapshot,
     select_problem_set_cards,
-    select_queue_group_current_index,
     select_queue_current_index,
     select_queue_lifecycle,
 )
@@ -73,6 +72,7 @@ from workflow import WorkflowEngine
 
 
 STATUS_SPINNER_FRAMES = ("|", "/", "-", "\\")
+STATUS_TICK_SECONDS = 0.25
 QUEUE_ACTION_COOLDOWN_SECONDS = 0.35
 
 
@@ -352,6 +352,7 @@ class AppShell(App[None]):
         self.active_form_input_id: str | None = None
         self.right_highlight = 0
         self.queue_action_cooldown_until = 0.0
+        self.list_signatures: dict[str, tuple[tuple[str, bool, str], ...]] = {}
 
     def compose(self) -> ComposeResult:
         with Vertical(id="chrome"):
@@ -389,7 +390,7 @@ class AppShell(App[None]):
         self.title = "FuckPTA"
         self.sub_title = "State-driven TUI"
         self._rebuild_all()
-        self.set_interval(0.12, self._tick_status_animation)
+        self.set_interval(STATUS_TICK_SECONDS, self._tick_status_animation)
         if self.auto_bootstrap:
             self.dispatcher.dispatch(action("bootstrap.requested"))
 
@@ -595,7 +596,7 @@ class AppShell(App[None]):
             plan = self.queue_usecase.run_queue(
                 task,
                 preferences=self.state.preferences,
-                should_pause=lambda: self.state.pause_requested,
+                should_pause=lambda: self.state.queue.pause_requested,
             )
         except Exception as exc:
             return action("queue.start.failed", error=f"队列运行失败：{exc}")
@@ -694,8 +695,7 @@ class AppShell(App[None]):
                         max(current_index, 0),
                         len(self.state.queue.current_task.items) - 1,
                     )
-                group_index = select_queue_group_current_index(self.state)
-                self.state.set_center_index(ScreenMode.QUEUE, group_index if group_index is not None else current_index)
+                self.state.set_center_index(ScreenMode.QUEUE, current_index)
             self._refresh_current_attempt_preview()
         if self.is_mounted:
             self._rebuild_all()
@@ -790,9 +790,12 @@ class AppShell(App[None]):
 
     def _refresh_list(self, widget_id: str, rows: list[ListRow], highlight: int) -> None:
         widget = self.query_one(f"#{widget_id}", KeyboardOptionList)
-        widget.clear_options()
-        for row in rows:
-            widget.add_option(Option(row.prompt, disabled=row.disabled))
+        signature = tuple((row.prompt, row.disabled, row.row_id) for row in rows)
+        if self.list_signatures.get(widget_id) != signature:
+            widget.clear_options()
+            for row in rows:
+                widget.add_option(Option(row.prompt, disabled=row.disabled))
+            self.list_signatures[widget_id] = signature
         if not rows:
             widget.highlighted = None
             return
@@ -1177,6 +1180,15 @@ class AppShell(App[None]):
             if row_id == "queue-submit-current":
                 self.dispatcher.dispatch(action("queue.submit.requested"))
                 return
+            if row_id.startswith("queue-item:"):
+                try:
+                    item_index = int(row_id.split(":", 1)[1])
+                except ValueError:
+                    return
+                self._set_center_index(item_index)
+                self._refresh_current_attempt_preview()
+                self._rebuild_all()
+                return
             return
         if self.state.center_view == ScreenMode.ATTEMPTS:
             return
@@ -1195,6 +1207,9 @@ class AppShell(App[None]):
             if self.state.queue.current_task is None or self.state.queue.worker_active or self._queue_action_locked():
                 return
             self._arm_queue_action_cooldown()
+            if self._queue_submit_available():
+                self.dispatcher.dispatch(action("queue.submit.requested"))
+                return
             self.dispatcher.dispatch(action("queue.start.requested"))
             return
         if self.state.center_view == ScreenMode.REVIEW_SELECTION:
@@ -1322,6 +1337,18 @@ class AppShell(App[None]):
         if row_id and not row_id.startswith("home-"):
             self.dispatcher.dispatch(action("selection.toggle_set", set_id=row_id))
             return
+
+    def _queue_submit_available(self) -> bool:
+        task = self.state.queue.current_task
+        if task is not None:
+            current_item = task.current_item()
+            return bool(current_item is not None and current_item.last_attempt_id and current_item.status == "review_ready")
+
+        snapshot = self.state.queue.snapshot
+        current = read_value(snapshot, "current", default=None) if snapshot is not None else None
+        status = str(read_value(current, "status", default="") or "")
+        next_action = str(read_value(current, "next_action_label", default="") or "")
+        return status == "review_ready" or next_action == "submit_current"
 
     def _api_ready(self) -> bool:
         snapshot = select_health_snapshot(self.state)
