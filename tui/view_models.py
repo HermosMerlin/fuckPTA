@@ -128,6 +128,52 @@ def select_attempt_list_snapshot(state) -> object | None:
     return getattr(getattr(state, "data", None), "attempt_list_snapshot", None)
 
 
+def select_queue_current_index(state) -> int | None:
+    snapshot = select_queue_snapshot(state)
+    if snapshot is not None:
+        current = read_value(snapshot, "current", default=None)
+        current_item_id = str(read_value(current, "item_id", default="") or "")
+        items = read_items(snapshot, "items")
+        if current_item_id:
+            for index, item in enumerate(items):
+                if str(read_value(item, "item_id", default="")) == current_item_id:
+                    return index
+        for index, item in enumerate(items):
+            if bool(read_value(item, "is_current", default=False)):
+                return index
+        return 0 if items else None
+
+    task = getattr(getattr(state, "queue", None), "current_task", None)
+    if task is None:
+        return None
+    return max(0, int(getattr(task, "current_index", 0)))
+
+
+def select_queue_lifecycle(state) -> str:
+    snapshot = select_queue_snapshot(state)
+    if snapshot is not None:
+        return str(read_value(snapshot, "lifecycle", default="") or "")
+    task = getattr(getattr(state, "queue", None), "current_task", None)
+    if task is None:
+        return ""
+    return str(getattr(task, "status", "") or "")
+
+
+def select_attempt_current_index(state) -> int | None:
+    snapshot = select_attempt_list_snapshot(state)
+    if snapshot is not None:
+        attempts = read_items(snapshot, "attempts")
+        for index, attempt in enumerate(attempts):
+            if bool(read_value(attempt, "selected", default=False)):
+                return index
+        return len(attempts) - 1 if attempts else None
+
+    attempts = getattr(getattr(state, "data", None), "attempts_for_current_item", None)
+    if isinstance(attempts, list) and attempts:
+        return len(attempts) - 1
+    return None
+
+
 def select_ui_error(state) -> object | None:
     return getattr(getattr(state, "errors", None), "ui_error", None)
 

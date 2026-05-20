@@ -7,7 +7,20 @@ from unittest.mock import patch
 from app.actions import action
 from app.state import HealthState
 from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, SubmissionResult, TaskItem, TaskRun, UserPreferences
-from domain.presentation import ApiHealth, AttemptListSnapshot, AttemptView, BrowserHealth, HealthSnapshot, ProblemSetCardModel, PtaHealth, RuntimeHealth
+from domain.presentation import (
+    ApiHealth,
+    AttemptListSnapshot,
+    AttemptView,
+    BrowserHealth,
+    CurrentRunState,
+    HealthSnapshot,
+    ProblemSetCardModel,
+    PtaHealth,
+    QueueItemView,
+    QueueSnapshot,
+    QueueSummary,
+    RuntimeHealth,
+)
 from tui.presenters.right_panel_presenter import present_detail_body
 
 TEXTUAL_AVAILABLE = importlib.util.find_spec("textual") is not None
@@ -172,6 +185,73 @@ def make_health_snapshot(api_state: str = "ready", pta_state: str = "ready") -> 
     )
 
 
+def make_queue_snapshot(*, current_index: int = 0, lifecycle: str = "paused") -> QueueSnapshot:
+    items = [
+        QueueItemView(
+            item_id=f"item-{index + 1}",
+            problem_id=f"p-{index + 1}",
+            label=chr(ord("A") + index),
+            title=f"Problem {index + 1}",
+            status="running" if index == current_index else "queued",
+            status_badge="Running" if index == current_index else "Queued",
+            stage="generating" if index == current_index else "queued",
+            stage_label="Generating" if index == current_index else "Queued",
+            next_action_label="resume",
+            attempt_count=index + 1,
+            blocking_issue_kind="",
+            is_current=index == current_index,
+            accepted=False,
+        )
+        for index in range(2)
+    ]
+    current_item = items[max(0, min(current_index, len(items) - 1))]
+    return QueueSnapshot(
+        task_id="task-1",
+        lifecycle=lifecycle,
+        title="Demo Queue",
+        summary=QueueSummary(total=2, accepted=0, failed=0, skipped=0, pending=1, running=1),
+        current=CurrentRunState(
+            item_id=current_item.item_id,
+            problem_label=current_item.label,
+            problem_title=current_item.title,
+            stage=current_item.stage,
+            stage_label=current_item.stage_label,
+            status=current_item.status,
+            next_action_label=current_item.next_action_label,
+            attempt_count=current_item.attempt_count,
+        ),
+        items=items,
+        available_actions=["view_attempts"],
+        last_message="queue message",
+    )
+
+
+def make_attempt_snapshot(*, selected_index: int = 1) -> AttemptListSnapshot:
+    return AttemptListSnapshot(
+        task_id="task-1",
+        item_id="item-1",
+        problem_label="A",
+        problem_title="Alpha",
+        attempts=[
+            AttemptView(
+                attempt_id=f"attempt-{index + 1}",
+                version=index + 1,
+                solver_mode="focused",
+                created_at=f"2026-05-20T12:0{index}:00",
+                verdict="Wrong Answer",
+                verdict_badge="wrong_answer",
+                judge_feedback="Wrong Answer",
+                edit_summary="",
+                manually_edited=False,
+                code=f"int main(){{return {index + 1};}}",
+                prompt=f"prompt {index + 1}",
+                selected=index == selected_index,
+            )
+            for index in range(2)
+        ],
+    )
+
+
 if TEXTUAL_AVAILABLE:
     @unittest.skipUnless(TEXTUAL_AVAILABLE, "textual is not installed")
     class AppShellTests(unittest.IsolatedAsyncioTestCase):
@@ -271,6 +351,24 @@ if TEXTUAL_AVAILABLE:
                 app.action_confirm()
                 self.assertEqual(app.state.center_view, "queue")
 
+        async def test_home_run_or_resume_prefers_snapshot_queue_over_completed_task(self) -> None:
+            task = make_task()
+            task.status = "completed"
+            task.current_index = 0
+            app = self.build_app(FakeStore(task=task))
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.lifecycle = "completed"
+                app.state.queue.snapshot = make_queue_snapshot(current_index=1, lifecycle="paused")
+                app._rebuild_all()
+                app.action_run_or_resume()
+                await pilot.pause()
+                self.assertEqual(app.state.center_view, "queue")
+                self.assertEqual(app.state.center_index("queue"), 1)
+                self.assertEqual(app.query_one("#center-list").highlighted, 1)
+
         async def test_work_pages_escape_back_to_home(self) -> None:
             store = FakeStore(problem_sets=[make_problem_set("set-1", "One")])
             app = self.build_app(store)
@@ -339,6 +437,31 @@ if TEXTUAL_AVAILABLE:
                 )
                 self.assertEqual(app.state.center_view, "attempts")
                 self.assertIn("当前页：尝试记录", present_detail_body(app.state))
+
+        async def test_queue_page_highlight_prefers_snapshot_current_item(self) -> None:
+            app = self.build_app(FakeStore())
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                task = make_task()
+                task.current_index = 0
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.snapshot = make_queue_snapshot(current_index=1, lifecycle="paused")
+                app.state.center_view = "queue"
+                app._on_state_changed(app.state, None)
+                self.assertEqual(app.state.center_index("queue"), 1)
+                self.assertEqual(app.query_one("#center-list").highlighted, 1)
+
+        async def test_attempts_page_highlight_prefers_snapshot_selection(self) -> None:
+            app = self.build_app(FakeStore())
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.center_view = "attempts"
+                app.state.data.attempts_for_current_item = [make_attempt(1), make_attempt(2)]
+                app.state.data.attempt_list_snapshot = make_attempt_snapshot(selected_index=0)
+                app._on_state_changed(app.state, None)
+                self.assertEqual(app.state.center_index("attempts"), 0)
+                self.assertEqual(app.query_one("#center-list").highlighted, 0)
 
         async def test_login_confirm_success_refreshes_problem_sets_to_home(self) -> None:
             app = self.build_app(FakeStore())

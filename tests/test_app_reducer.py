@@ -26,9 +26,22 @@ from usecases.auth import AuthResult
 from usecases.configuration import ConfigurationResult
 
 
-def make_task() -> TaskRun:
-    problem = ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a")
-    return TaskRun.new(mode="single", title="Demo", items=[TaskItem.new(problem)], preferences=UserPreferences())
+def make_task(item_count: int = 1) -> TaskRun:
+    problems = [
+        ProblemSummary(
+            problem_id=f"p-{index + 1}",
+            label=chr(ord("A") + index),
+            title=f"Problem {index + 1}",
+            url=f"https://example.com/{index + 1}",
+        )
+        for index in range(item_count)
+    ]
+    return TaskRun.new(
+        mode="single",
+        title="Demo",
+        items=[TaskItem.new(problem) for problem in problems],
+        preferences=UserPreferences(),
+    )
 
 
 def make_health_snapshot(api_state: str = "ready", pta_state: str = "ready") -> HealthSnapshot:
@@ -40,45 +53,63 @@ def make_health_snapshot(api_state: str = "ready", pta_state: str = "ready") -> 
     )
 
 
-def make_queue_snapshot(title: str = "Queue Snapshot") -> QueueSnapshot:
+def make_queue_snapshot(
+    title: str = "Queue Snapshot",
+    *,
+    item_count: int = 1,
+    current_index: int = 0,
+    lifecycle: str = "paused",
+) -> QueueSnapshot:
+    current_index = max(0, min(current_index, max(0, item_count - 1)))
+    items = [
+        QueueItemView(
+            item_id=f"item-{index + 1}",
+            problem_id=f"p-{index + 1}",
+            label=chr(ord("A") + index),
+            title=f"Problem {index + 1}",
+            status="running" if index == current_index else "queued",
+            status_badge="Running" if index == current_index else "Queued",
+            stage="generating" if index == current_index else "queued",
+            stage_label="Generating" if index == current_index else "Queued",
+            next_action_label="resume",
+            attempt_count=index + 1,
+            blocking_issue_kind="",
+            is_current=index == current_index,
+            accepted=False,
+        )
+        for index in range(item_count)
+    ]
+    current_item = items[current_index]
     return QueueSnapshot(
         task_id="task-1",
-        lifecycle="paused",
+        lifecycle=lifecycle,
         title=title,
-        summary=QueueSummary(total=1, accepted=0, failed=0, skipped=0, pending=0, running=1),
+        summary=QueueSummary(
+            total=item_count,
+            accepted=0,
+            failed=0,
+            skipped=0,
+            pending=max(0, item_count - 1),
+            running=1 if item_count else 0,
+        ),
         current=CurrentRunState(
-            item_id="item-1",
-            problem_label="A",
-            problem_title="Alpha",
+            item_id=current_item.item_id,
+            problem_label=current_item.label,
+            problem_title=current_item.title,
             stage="generating",
             stage_label="Generating",
             status="running",
             next_action_label="resume",
-            attempt_count=1,
+            attempt_count=current_item.attempt_count,
         ),
-        items=[
-            QueueItemView(
-                item_id="item-1",
-                problem_id="p-1",
-                label="A",
-                title="Alpha",
-                status="running",
-                status_badge="Running",
-                stage="generating",
-                stage_label="Generating",
-                next_action_label="resume",
-                attempt_count=1,
-                blocking_issue_kind="",
-                is_current=True,
-                accepted=False,
-            )
-        ],
+        items=items,
         available_actions=["view_attempts"],
         last_message="queue message",
     )
 
 
-def make_attempt_snapshot() -> AttemptListSnapshot:
+def make_attempt_snapshot(*, selected_index: int = 1, attempt_count: int = 2) -> AttemptListSnapshot:
+    selected_index = max(0, min(selected_index, max(0, attempt_count - 1)))
     return AttemptListSnapshot(
         task_id="task-1",
         item_id="item-1",
@@ -86,19 +117,20 @@ def make_attempt_snapshot() -> AttemptListSnapshot:
         problem_title="Alpha",
         attempts=[
             AttemptView(
-                attempt_id="attempt-2",
-                version=2,
+                attempt_id=f"attempt-{index + 1}",
+                version=index + 1,
                 solver_mode="focused",
-                created_at="2026-05-20T12:00:00",
+                created_at=f"2026-05-20T12:0{index}:00",
                 verdict="Wrong Answer",
                 verdict_badge="wrong_answer",
                 judge_feedback="Wrong Answer",
                 edit_summary="",
                 manually_edited=False,
-                code="code 2",
-                prompt="prompt 2",
-                selected=True,
+                code=f"code {index + 1}",
+                prompt=f"prompt {index + 1}",
+                selected=index == selected_index,
             )
+            for index in range(attempt_count)
         ],
     )
 
@@ -210,6 +242,13 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(next_state.center_view, "sets")
         next_state, _ = reduce(next_state, action("navigation.open_queue"))
         self.assertEqual(next_state.center_view, "queue")
+
+    def test_navigation_open_queue_allows_snapshot_only_state(self) -> None:
+        state = AppState()
+        state.queue.snapshot = make_queue_snapshot(item_count=2, current_index=1)
+        next_state, _ = reduce(state, action("navigation.open_queue"))
+        self.assertEqual(next_state.center_view, "queue")
+        self.assertEqual(next_state.center_index("queue"), 1)
 
     def test_run_requested_with_missing_health_opens_api_config_page(self) -> None:
         state = AppState()
@@ -384,6 +423,25 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(next_state.center_index("attempts"), 1)
         self.assertIs(next_state.data.attempt_list_snapshot, attempt_snapshot)
 
+    def test_attempts_loaded_prefers_snapshot_selected_index(self) -> None:
+        state = AppState()
+        state.center_view = "queue"
+        state.queue.current_task = make_task()
+        attempt_snapshot = make_attempt_snapshot(selected_index=0)
+        next_state, _ = reduce(
+            state,
+            action(
+                "attempts.loaded",
+                attempts=[
+                    AttemptRecord.new("task-1", "item-1", 1, "conservative", "prompt 1", "code 1"),
+                    AttemptRecord.new("task-1", "item-1", 2, "conservative", "prompt 2", "code 2"),
+                ],
+                attempt_list_snapshot=attempt_snapshot,
+            ),
+        )
+        self.assertEqual(next_state.center_index("attempts"), 0)
+        self.assertIs(next_state.data.attempt_list_snapshot, attempt_snapshot)
+
     def test_problem_set_refresh_completed_returns_to_home(self) -> None:
         state = AppState()
         cards = [make_problem_set_card("set-1", "Card One")]
@@ -400,6 +458,23 @@ class ReducerTests(unittest.TestCase):
         )
         self.assertEqual(next_state.center_view, "home")
         self.assertIs(next_state.data.problem_set_cards, cards)
+
+    def test_problem_set_refresh_completed_prefers_card_ids_for_current_selection(self) -> None:
+        state = AppState()
+        cards = [make_problem_set_card("set-1", "Card One")]
+        next_state, _ = reduce(
+            state,
+            action(
+                "problem_sets.refresh.completed",
+                problem_sets=[],
+                problem_set_cards=cards,
+                return_view="problems",
+                current_problem_set_id="missing",
+                message="refreshed",
+            ),
+        )
+        self.assertEqual(next_state.center_view, "problems")
+        self.assertEqual(next_state.current_problem_set_id, "set-1")
 
     def test_problem_set_load_completed_writes_problem_cards(self) -> None:
         state = AppState()
@@ -422,6 +497,15 @@ class ReducerTests(unittest.TestCase):
         queue_snapshot = make_queue_snapshot("Event Snapshot")
         next_state, _ = reduce(state, action("queue.event", task=task, queue_snapshot=queue_snapshot, message="已暂停。"))
         self.assertIs(next_state.queue.snapshot, queue_snapshot)
+
+    def test_queue_event_prefers_snapshot_current_index(self) -> None:
+        state = AppState()
+        task = make_task(item_count=2)
+        task.current_index = 0
+        queue_snapshot = make_queue_snapshot("Event Snapshot", item_count=2, current_index=1)
+        next_state, _ = reduce(state, action("queue.event", task=task, queue_snapshot=queue_snapshot, message="paused"))
+        self.assertEqual(next_state.center_index("queue"), 1)
+        self.assertEqual(next_state.queue.current_task.current_index, 1)
 
     def test_bootstrap_requested_enters_booting_state(self) -> None:
         state = AppState()

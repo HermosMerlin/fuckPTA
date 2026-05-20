@@ -6,7 +6,15 @@ from copy import deepcopy
 
 from app_models import UserPreferences
 from domain.enums import ModalState, OnboardingStep, ProblemSetLoadState, QueueLifecycle, ScreenMode
-from domain.presentation import ApiHealth, BrowserHealth, HealthSnapshot, PtaHealth, RuntimeHealth
+from domain.presentation import (
+    ApiHealth,
+    AttemptListSnapshot,
+    BrowserHealth,
+    HealthSnapshot,
+    PtaHealth,
+    QueueSnapshot,
+    RuntimeHealth,
+)
 
 from .actions import Action
 from .commands import (
@@ -165,13 +173,13 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         return next_state, commands
 
     if action.type == "navigation.open_queue":
-        if next_state.queue.current_task is None:
+        if next_state.queue.current_task is None and next_state.queue.snapshot is None:
             next_state.message = "当前没有可恢复的队列。"
             return next_state, commands
         _open_page(
             next_state,
             ScreenMode.QUEUE,
-            index=int(payload.get("index", next_state.queue.current_task.current_index)),
+            index=int(payload.get("index", (_queue_snapshot_current_index(next_state.queue.snapshot) if next_state.queue.snapshot is not None else next_state.queue.current_task.current_index) or 0)),
         )
         return next_state, commands
 
@@ -237,9 +245,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.onboarding.step = OnboardingStep.DONE
         next_state.startup_phase = "ready"
         current_problem_set_id = str(payload.get("current_problem_set_id", next_state.current_problem_set_id))
-        available_ids = {item.problem_set_id for item in next_state.data.problem_sets}
-        if current_problem_set_id not in available_ids:
-            current_problem_set_id = next_state.data.problem_sets[0].problem_set_id if next_state.data.problem_sets else ""
+        available_ids = _problem_set_card_ids(next_state.data.problem_set_cards)
+        if not available_ids:
+            available_ids = [item.problem_set_id for item in next_state.data.problem_sets]
+        if current_problem_set_id not in set(available_ids):
+            current_problem_set_id = available_ids[0] if available_ids else ""
         next_state.current_problem_set_id = current_problem_set_id
         next_state.center_view = str(payload.get("return_view", ScreenMode.HOME))
         if next_state.center_view == ScreenMode.ONBOARDING:
@@ -599,8 +609,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "run.prepared":
         task = payload["task"]
+        queue_snapshot = payload.get("queue_snapshot")
         next_state.queue.current_task = task
-        next_state.queue.snapshot = payload.get("queue_snapshot")
+        next_state.queue.snapshot = queue_snapshot
         next_state.queue.last_event_message = str(payload["message"])
         next_state.queue.pause_requested = False
         next_state.data.attempts_for_current_item = []
@@ -608,7 +619,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         for set_id, problems in dict(payload.get("missing_cache", {})).items():
             next_state.data.problem_cache[set_id] = list(problems)
         next_state.center_view = ScreenMode.QUEUE
-        next_state.set_center_index(ScreenMode.QUEUE, task.current_index)
+        next_state.set_center_index(ScreenMode.QUEUE, _sync_queue_task_index(task, queue_snapshot))
         next_state.focus_region = "center"
         next_state.queue_state = QueueLifecycle.READY
         next_state.message = str(payload["message"])
@@ -637,8 +648,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "queue.event":
         task = payload["task"]
+        queue_snapshot = payload.get("queue_snapshot")
         next_state.queue.current_task = task
-        next_state.queue.snapshot = payload.get("queue_snapshot")
+        next_state.queue.snapshot = queue_snapshot
         next_state.queue.worker_active = False
         next_state.queue.pause_requested = False
         next_state.queue.last_event_message = str(payload["message"])
@@ -650,7 +662,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             "failed": QueueLifecycle.FAILED,
         }.get(task.status, QueueLifecycle.RUNNING)
         next_state.center_view = ScreenMode.QUEUE
-        next_state.set_center_index(ScreenMode.QUEUE, task.current_index)
+        next_state.set_center_index(ScreenMode.QUEUE, _sync_queue_task_index(task, queue_snapshot))
         next_state.focus_region = "center"
         next_state.message = str(payload["message"])
         return next_state, commands
@@ -673,31 +685,38 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "attempts.open":
         task = next_state.queue.current_task
-        if task is None:
+        queue_snapshot = next_state.queue.snapshot
+        if task is None and queue_snapshot is None:
             next_state.message = "当前没有可查看的队列。"
             return next_state, commands
         item_index = int(payload["item_index"])
-        if not (0 <= item_index < len(task.items)):
-            next_state.message = "当前没有选中的队列项。"
-            return next_state, commands
-        task.current_index = item_index
-        item = task.items[item_index]
+        item_id = _queue_snapshot_item_id(queue_snapshot, item_index) if queue_snapshot is not None else ""
+        task_id = str(getattr(queue_snapshot, "task_id", "") or "") if queue_snapshot is not None else ""
+        if not item_id:
+            if task is None or not (0 <= item_index < len(task.items)):
+                next_state.message = "当前没有选中的队列项。"
+                return next_state, commands
+            item_id = task.items[item_index].item_id
+            task_id = task.task_id
+        if task is not None and 0 <= item_index < len(task.items):
+            task.current_index = item_index
+            task_id = task.task_id
         next_state.push_navigation()
         next_state.center_view = ScreenMode.ATTEMPTS
         next_state.set_center_index(ScreenMode.ATTEMPTS, 0)
         next_state.focus_region = "center"
         next_state.data.attempts_for_current_item = []
         next_state.data.attempt_list_snapshot = None
-        commands.append(PrepareAttemptsViewCommand(group="queue", task_id=task.task_id, item_id=item.item_id))
+        commands.append(PrepareAttemptsViewCommand(group="queue", task_id=task_id, item_id=item_id))
         return next_state, commands
 
     if action.type == "attempts.loaded":
         next_state.data.attempts_for_current_item = list(payload["attempts"])
         next_state.data.attempt_list_snapshot = payload.get("attempt_list_snapshot")
-        if next_state.data.attempts_for_current_item:
-            next_state.set_center_index(ScreenMode.ATTEMPTS, len(next_state.data.attempts_for_current_item) - 1)
-        else:
-            next_state.set_center_index(ScreenMode.ATTEMPTS, 0)
+        attempt_index = _attempt_snapshot_selected_index(next_state.data.attempt_list_snapshot)
+        if attempt_index is None and next_state.data.attempts_for_current_item:
+            attempt_index = len(next_state.data.attempts_for_current_item) - 1
+        next_state.set_center_index(ScreenMode.ATTEMPTS, attempt_index or 0)
         next_state.message = str(payload.get("message", next_state.message))
         return next_state, commands
 
@@ -1010,3 +1029,58 @@ def _sync_problem_card_selection(state: AppState, set_id: str) -> None:
     for card in cards:
         if hasattr(card, "selected"):
             card.selected = getattr(card, "problem_id", "") in selected_problem_ids
+
+
+def _problem_set_card_ids(cards: object | None) -> list[str]:
+    if not isinstance(cards, list):
+        return []
+    ids: list[str] = []
+    for card in cards:
+        card_id = str(getattr(card, "problem_set_id", "") or "").strip()
+        if card_id:
+            ids.append(card_id)
+    return ids
+
+
+def _queue_snapshot_current_index(snapshot: object | None) -> int | None:
+    if not isinstance(snapshot, QueueSnapshot) or not snapshot.items:
+        return None
+    current_item_id = str(getattr(getattr(snapshot, "current", None), "item_id", "") or "")
+    if current_item_id:
+        for index, item in enumerate(snapshot.items):
+            if str(getattr(item, "item_id", "") or "") == current_item_id:
+                return index
+    for index, item in enumerate(snapshot.items):
+        if bool(getattr(item, "is_current", False)):
+            return index
+    return 0
+
+
+def _queue_snapshot_item_id(snapshot: object | None, item_index: int) -> str:
+    if not isinstance(snapshot, QueueSnapshot):
+        return ""
+    if not (0 <= item_index < len(snapshot.items)):
+        return ""
+    return str(getattr(snapshot.items[item_index], "item_id", "") or "")
+
+
+def _sync_queue_task_index(task, snapshot: object | None) -> int:
+    fallback_index = max(0, int(getattr(task, "current_index", 0)))
+    resolved_index = _queue_snapshot_current_index(snapshot)
+    if resolved_index is None:
+        resolved_index = fallback_index
+    item_count = len(getattr(task, "items", []) or [])
+    if item_count <= 0:
+        task.current_index = 0
+        return 0
+    task.current_index = min(max(resolved_index, 0), item_count - 1)
+    return task.current_index
+
+
+def _attempt_snapshot_selected_index(snapshot: object | None) -> int | None:
+    if not isinstance(snapshot, AttemptListSnapshot) or not snapshot.attempts:
+        return None
+    for index, attempt in enumerate(snapshot.attempts):
+        if bool(getattr(attempt, "selected", False)):
+            return index
+    return len(snapshot.attempts) - 1

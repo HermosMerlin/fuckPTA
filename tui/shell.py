@@ -54,7 +54,15 @@ from tui.presenters.modal_presenter import present_modal
 from tui.presenters.right_panel_presenter import present_right_panel
 from tui.presenters.status_presenter import present_status
 from tui.ui_text import is_startup_loading_screen
-from tui.view_models import ListRow, read_value, select_health_snapshot, select_problem_set_cards
+from tui.view_models import (
+    ListRow,
+    read_value,
+    select_attempt_current_index,
+    select_health_snapshot,
+    select_problem_set_cards,
+    select_queue_current_index,
+    select_queue_lifecycle,
+)
 from usecases.auth import AuthUseCase
 from usecases.bootstrap import BootstrapUseCase
 from usecases.configuration import ConfigurationUseCase
@@ -487,9 +495,15 @@ class AppShell(App[None]):
         except Exception as exc:
             return action("problem_sets.refresh.failed", error=str(exc))
         current_problem_set_id = return_set_id
-        available_ids = {item.problem_set_id for item in problem_sets}
-        if current_problem_set_id not in available_ids:
-            current_problem_set_id = problem_sets[0].problem_set_id if problem_sets else ""
+        ordered_ids = [
+            str(read_value(item, "problem_set_id", default="") or "").strip()
+            for item in (problem_set_cards or [])
+            if str(read_value(item, "problem_set_id", default="") or "").strip()
+        ]
+        if not ordered_ids:
+            ordered_ids = [item.problem_set_id for item in problem_sets]
+        if current_problem_set_id not in set(ordered_ids):
+            current_problem_set_id = ordered_ids[0] if ordered_ids else ""
         return action(
             "problem_sets.refresh.completed",
             problem_sets=problem_sets,
@@ -635,8 +649,19 @@ class AppShell(App[None]):
 
     def _on_state_changed(self, state: AppState, _) -> None:
         self.state = state
-        if self.state.queue.current_task is not None and self.state.center_view == ScreenMode.QUEUE:
-            self.state.set_center_index(ScreenMode.QUEUE, self.state.queue.current_task.current_index)
+        if self.state.center_view == ScreenMode.QUEUE:
+            current_index = select_queue_current_index(self.state)
+            if current_index is not None:
+                if self.state.queue.current_task is not None and self.state.queue.current_task.items:
+                    self.state.queue.current_task.current_index = min(
+                        max(current_index, 0),
+                        len(self.state.queue.current_task.items) - 1,
+                    )
+                self.state.set_center_index(ScreenMode.QUEUE, current_index)
+        elif self.state.center_view == ScreenMode.ATTEMPTS:
+            current_index = select_attempt_current_index(self.state)
+            if current_index is not None:
+                self.state.set_center_index(ScreenMode.ATTEMPTS, current_index)
         if self.is_mounted:
             self._rebuild_all()
 
@@ -1149,7 +1174,7 @@ class AppShell(App[None]):
         if self.state.modal_state is not None:
             return
         if self.state.center_view == ScreenMode.HOME:
-            if self.state.queue.current_task is not None and self.state.queue.lifecycle in {"paused", "ready", "running", "failed"}:
+            if select_queue_lifecycle(self.state) in {"paused", "ready", "running", "failed"}:
                 self.dispatcher.dispatch(action("navigation.open_queue"))
                 return
             if self.state.selection_count() > 0:
