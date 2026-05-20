@@ -99,7 +99,7 @@ class FakeConfigService:
 
 
 class FakeSolverService:
-    def __init__(self, state: str = "ready", detail: str = "Solver ready") -> None:
+    def __init__(self, state: str = "ready", detail: str = "求解器已就绪") -> None:
         self.state = state
         self.detail = detail
 
@@ -113,10 +113,10 @@ class FakeHealthPtaService:
         self.browser_state = browser_state
 
     def probe_session(self):
-        return ("readable", "PTA session ready")
+        return ("readable", "PTA 会话已就绪。")
 
     def probe_authenticated_session(self):
-        return (self.auth_state, "PTA authenticated session is active." if self.auth_state == "ready" else "PTA login is required.")
+        return (self.auth_state, "PTA 登录状态有效。" if self.auth_state == "ready" else "需要 PTA 登录。")
 
     def probe_browser(self):
         detail = {
@@ -163,8 +163,8 @@ class FakeProblemSetPtaService(FakePtaService):
 class BootstrapUseCaseTests(unittest.TestCase):
     def test_missing_api_routes_to_onboarding_api_step(self) -> None:
         result = BootstrapUseCase().evaluate(
-            ("missing", "API key missing"),
-            ("readable", "PTA ready"),
+            ("missing", "缺少 API Key。"),
+            ("readable", "PTA 已就绪。"),
             model_name="demo",
         )
         self.assertEqual(result.startup_phase, "blocked")
@@ -265,7 +265,7 @@ class QueueUseCaseTests(unittest.TestCase):
     def test_prepare_run_rejects_empty_scope(self) -> None:
         workflow = WorkflowEngine(FakeStore())
         usecase = QueueUseCase(workflow, FakePtaService())
-        with self.assertRaisesRegex(RuntimeError, "No problems are selected"):
+        with self.assertRaisesRegex(RuntimeError, "当前没有选中的题目"):
             usecase.prepare_run(
                 SelectionSnapshot(full_set_ids=[], subset_problem_ids={}),
                 problem_sets=[],

@@ -38,32 +38,32 @@ class HealthState:
 
     def pta_label(self) -> str:
         return {
-            "missing": "missing",
-            "readable": "ready",
-            "ready": "ready",
-            "empty": "empty",
-            "expired": "expired",
-            "unreadable": "broken",
-            "failed": "broken",
-            "checking": "checking",
-            "logging_in": "logging in",
+            "missing": "未配置",
+            "readable": "就绪",
+            "ready": "就绪",
+            "empty": "为空",
+            "expired": "已过期",
+            "unreadable": "不可用",
+            "failed": "不可用",
+            "checking": "检查中",
+            "logging_in": "登录中",
         }.get(self.pta_session_state, self.pta_session_state)
 
     def api_label(self) -> str:
         return {
-            "missing": "missing",
-            "readable": "ready",
-            "ready": "ready",
-            "empty": "empty",
-            "unreadable": "broken",
-            "failed": "broken",
-            "checking": "checking",
+            "missing": "未配置",
+            "readable": "就绪",
+            "ready": "就绪",
+            "empty": "为空",
+            "unreadable": "不可用",
+            "failed": "不可用",
+            "checking": "检查中",
         }.get(self.api_state, self.api_state)
 
 
 @dataclass(slots=True)
 class BootstrapState:
-    phase: str = StartupPhase.BOOTING
+    phase: str = StartupPhase.READY
     first_run: bool = False
 
 

@@ -58,17 +58,17 @@ class QueueUseCase:
                 ordered.extend(cache.get(set_id, []))
 
         if not ordered:
-            raise RuntimeError("No problems are selected for queue preparation.")
+            raise RuntimeError("当前没有选中的题目，无法准备队列。")
 
         if len(snapshot.set_ids) == 1:
             only_set = next((item for item in problem_sets if item.problem_set_id == snapshot.set_ids[0]), None)
             if only_set is not None:
                 task = self.workflow.create_problem_set_task(only_set, ordered, preferences)
             else:
-                task = self.workflow.create_problem_scope_task("Scoped queue", ordered, preferences)
+                task = self.workflow.create_problem_scope_task("选中题目队列", ordered, preferences)
         else:
             task = self.workflow.create_problem_scope_task(
-                f"{len(snapshot.set_ids)} set(s) / {len(ordered)} problem(s)",
+                f"{len(snapshot.set_ids)} 个题集 / {len(ordered)} 道题目",
                 ordered,
                 preferences,
                 mode="multi_set",
@@ -90,12 +90,12 @@ class QueueUseCase:
     ) -> QueueExecutionPlan:
         client = self.pta_service.workflow_client()
         task.preferences = preferences.normalized()
-        event = WorkflowEvent("Queue resumed.", task, item=task.current_item())
+        event = WorkflowEvent("队列已继续。", task, item=task.current_item())
         while True:
             if should_pause():
                 task = self.workflow.pause_task(task)
                 return QueueExecutionPlan(
-                    event=WorkflowEvent("Queue paused.", task, item=task.current_item()),
+                    event=WorkflowEvent("队列已暂停。", task, item=task.current_item()),
                     concurrency=max(1, preferences.queue_concurrency),
                 )
             event = self.workflow.step_task(task, client)
@@ -105,7 +105,7 @@ class QueueUseCase:
             if should_pause():
                 task = self.workflow.pause_task(task)
                 return QueueExecutionPlan(
-                    event=WorkflowEvent("Queue paused.", task, item=task.current_item()),
+                    event=WorkflowEvent("队列已暂停。", task, item=task.current_item()),
                     concurrency=max(1, preferences.queue_concurrency),
                 )
             if task.status in {"paused", "completed", "cancelled", "failed"}:

@@ -43,7 +43,7 @@ class ReducerTests(unittest.TestCase):
                 phase="blocked",
                 health_snapshot=snapshot,
                 health=HealthState(api_state="missing", pta_session_state="readable", model_name="demo"),
-                message="API key is missing.",
+                message="缺少 API Key。",
                 onboarding_active=True,
                 onboarding_step="api_config",
             ),
@@ -135,7 +135,7 @@ class ReducerTests(unittest.TestCase):
                 result=AuthResult(
                     success=True,
                     session_state="readable",
-                    message="PTA login confirmed.",
+                    message="PTA 登录已确认。",
                     resume_action="refresh_problem_sets",
                 ),
             ),
@@ -156,13 +156,13 @@ class ReducerTests(unittest.TestCase):
                 result=AuthResult(
                     success=False,
                     session_state="unreadable",
-                    message="Failed to open login browser.",
+                    message="打开登录浏览器失败。",
                     error_kind="browser_launch_failed",
                 ),
             ),
         )
         self.assertEqual(next_state.modal_state, "notice")
-        self.assertIn("browser", next_state.ui.notice_content.lower())
+        self.assertIn("浏览器", next_state.ui.notice_content)
         self.assertFalse(commands)
 
     def test_problem_set_refresh_failure_shows_notice(self) -> None:
@@ -178,7 +178,7 @@ class ReducerTests(unittest.TestCase):
         state.onboarding.step = "api_config"
         result = ConfigurationResult(
             configured=True,
-            message="API settings saved.",
+            message="API 配置已保存。",
             preferences=UserPreferences(solver_profile="balanced", queue_concurrency=3),
         )
         next_state, commands = reduce(state, action("config.save_api_config.completed", result=result))
@@ -217,7 +217,7 @@ class ReducerTests(unittest.TestCase):
                 problem_set_cards=cards,
                 return_view="sets",
                 current_problem_set_id="",
-                message="Problem sets refreshed.",
+                message="题集已刷新。",
             ),
         )
         self.assertIs(next_state.data.problem_set_cards, cards)
@@ -243,9 +243,16 @@ class ReducerTests(unittest.TestCase):
         queue_snapshot = type("QueueSnapshot", (), {"title": "Event Snapshot"})()
         next_state, _ = reduce(
             state,
-            action("queue.event", task=task, queue_snapshot=queue_snapshot, message="Paused."),
+            action("queue.event", task=task, queue_snapshot=queue_snapshot, message="已暂停。"),
         )
         self.assertIs(next_state.queue.snapshot, queue_snapshot)
+
+    def test_bootstrap_requested_enters_booting_state(self) -> None:
+        state = AppState()
+        next_state, commands = reduce(state, action("bootstrap.requested"))
+        self.assertEqual(next_state.startup_phase, "booting")
+        self.assertEqual(next_state.ui.health_snapshot.runtime.state, "booting")
+        self.assertTrue(commands)
 
     def test_selection_clear_leaves_review_and_returns_to_sets(self) -> None:
         state = AppState()

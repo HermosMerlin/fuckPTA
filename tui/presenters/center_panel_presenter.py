@@ -2,38 +2,54 @@
 
 from __future__ import annotations
 
-from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary
+from app_models import AttemptRecord
 from domain.enums import OnboardingStep, ScreenMode
+from tui.ui_text import (
+    is_startup_loading_screen,
+    localize_text,
+    startup_progress_lines,
+)
 from tui.view_models import CenterPanelViewModel, ListRow, read_items, read_text_block, read_value
 
 
 def present_center_panel(state) -> CenterPanelViewModel:
+    if is_startup_loading_screen(state):
+        return CenterPanelViewModel(
+            title="正在启动",
+            rows=[ListRow(line, row_id=f"startup-{index}", disabled=True) for index, line in enumerate(startup_progress_lines(state))],
+            step_title="正在启动",
+            step_subtitle="正在检查 API、PTA 会话与题集状态。",
+            footer_summary="启动完成后将自动进入题集列表。",
+            is_loading_screen=True,
+        )
+
     if state.center_view == ScreenMode.ONBOARDING:
         rows = _present_onboarding_rows(state)
         return CenterPanelViewModel(
-            title="Onboarding",
-            rows=rows,
-            step_title="Setup",
-            step_subtitle="Configure API access and restore the PTA session before browsing problem sets.",
+            title="初始化",
+            rows=rows or [ListRow("初始化流程已完成。", row_id="onboarding-done", disabled=True)],
+            step_title="初始化",
+            step_subtitle="先完成 API 配置，再恢复 PTA 登录状态。",
             footer_summary=_selection_summary(state),
         )
 
     if state.loading_problem_set_id and state.center_view == ScreenMode.PROBLEMS:
         if not state.data.problem_cache.get(state.loading_problem_set_id):
             return CenterPanelViewModel(
-                title="Problems",
-                rows=[ListRow("Loading problems...", row_id=state.loading_problem_set_id, disabled=True)],
-                step_title="Problems",
-                step_subtitle="Loading the selected problem set.",
+                title="题目",
+                rows=[ListRow("正在加载题目…", row_id=state.loading_problem_set_id, disabled=True)],
+                step_title="题目",
+                step_subtitle="正在读取当前题集中的题目列表。",
                 footer_summary=_selection_summary(state),
             )
 
     if state.center_view == ScreenMode.SETS:
+        rows = _problem_set_rows(state)
         return CenterPanelViewModel(
-            title="Problem Sets",
-            rows=_problem_set_rows(state),
-            step_title="Step 1: Choose Problem Sets",
-            step_subtitle="Browse available sets. Enter opens a set, Space selects the whole set.",
+            title="题集",
+            rows=rows or [ListRow("暂无可显示的题集。", row_id="sets-empty", disabled=True)],
+            step_title="步骤 1：选择题集",
+            step_subtitle="浏览可用题集。回车打开题集，Z 选择整个题集。",
             footer_summary=_selection_summary(state),
         )
 
@@ -42,16 +58,17 @@ def present_center_panel(state) -> CenterPanelViewModel:
         error = state.data.problem_load_error_by_set.get(set_id)
         if error and not state.data.problem_cache.get(set_id):
             return CenterPanelViewModel(
-                title="Problems",
-                rows=[ListRow(f"Load failed: {error}", row_id=set_id, disabled=True)],
-                step_title="Step 2: Choose Problems",
-                step_subtitle="The selected problem set could not be loaded.",
+                title="题目",
+                rows=[ListRow(f"加载失败：{error}", row_id=set_id, disabled=True)],
+                step_title="步骤 2：选择题目",
+                step_subtitle="当前题集加载失败，请刷新后重试。",
                 footer_summary=_selection_summary(state),
             )
+        rows = _problem_rows(state)
         return CenterPanelViewModel(
-            title="Problems",
-            rows=_problem_rows(state),
-            step_title="Step 2: Choose Problems",
+            title="题目",
+            rows=rows or [ListRow("当前题集暂无题目。", row_id="problems-empty", disabled=True)],
+            step_title="步骤 2：选择题目",
             step_subtitle=_problem_step_subtitle(state),
             footer_summary=_selection_summary(state),
         )
@@ -60,17 +77,17 @@ def present_center_panel(state) -> CenterPanelViewModel:
         rows = _review_rows(state)
         if rows:
             return CenterPanelViewModel(
-                title="Review Selection",
+                title="确认选择",
                 rows=rows,
-                step_title="Step 3: Review Selection",
-                step_subtitle="Inspect the final queue scope. Space prepares the queue. X clears all selections.",
+                step_title="步骤 3：确认选择",
+                step_subtitle="检查最终范围。空格准备队列，X 清空当前选择。",
                 footer_summary=_selection_summary(state),
             )
         return CenterPanelViewModel(
-            title="Review Selection",
-            rows=[ListRow("No selected problem sets or problems yet.", row_id="review-empty", disabled=True)],
-            step_title="Step 3: Review Selection",
-            step_subtitle="Choose one or more sets or problems first.",
+            title="确认选择",
+            rows=[ListRow("还没有选择任何题集或题目。", row_id="review-empty", disabled=True)],
+            step_title="步骤 3：确认选择",
+            step_subtitle="请先在题集页或题目页选择运行范围。",
             footer_summary=_selection_summary(state),
         )
 
@@ -78,17 +95,17 @@ def present_center_panel(state) -> CenterPanelViewModel:
         rows = _queue_rows(state)
         if rows:
             return CenterPanelViewModel(
-                title="Queue",
+                title="队列",
                 rows=rows,
-                step_title="Step 4: Run Queue",
-                step_subtitle="Monitor the queue and open attempt history for the current item.",
+                step_title="步骤 4：运行队列",
+                step_subtitle="查看当前队列进度，并打开对应题目的尝试记录。",
                 footer_summary=_queue_summary(state),
             )
         return CenterPanelViewModel(
-            title="Queue",
-            rows=[ListRow("No queue prepared.", row_id="empty", disabled=True)],
-            step_title="Step 4: Run Queue",
-            step_subtitle="Prepare a queue from the review page first.",
+            title="队列",
+            rows=[ListRow("还没有准备队列。", row_id="queue-empty", disabled=True)],
+            step_title="步骤 4：运行队列",
+            step_subtitle="请先在确认选择页准备队列。",
             footer_summary=_selection_summary(state),
         )
 
@@ -96,21 +113,24 @@ def present_center_panel(state) -> CenterPanelViewModel:
         rows = _attempt_rows(state)
         if rows:
             return CenterPanelViewModel(
-                title="Attempts",
+                title="尝试记录",
                 rows=rows,
-                step_title="Attempt History",
-                step_subtitle="Inspect generated versions and switch the detail view with C/J/D/T.",
+                step_title="尝试记录",
+                step_subtitle="查看已生成版本，并用 C/J/D/T 切换结果、代码、差异与提示词。",
                 footer_summary=_attempt_summary(state),
             )
         return CenterPanelViewModel(
-            title="Attempts",
-            rows=[ListRow("No attempts for the selected item yet.", row_id="attempts", disabled=True)],
-            step_title="Attempt History",
-            step_subtitle="Open attempts from the queue after a generation step has completed.",
+            title="尝试记录",
+            rows=[ListRow("当前题目还没有尝试记录。", row_id="attempts-empty", disabled=True)],
+            step_title="尝试记录",
+            step_subtitle="请先从队列中打开一项，或等待生成完成。",
             footer_summary=_queue_summary(state),
         )
 
-    return CenterPanelViewModel(title="Center", rows=[])
+    return CenterPanelViewModel(
+        title="主面板",
+        rows=[ListRow("当前页面暂无内容。", row_id="center-empty", disabled=True)],
+    )
 
 
 def present_center_rows(state) -> list[ListRow]:
@@ -217,7 +237,7 @@ def _review_rows(state) -> list[ListRow]:
             if set_id in state.selected_sets:
                 rows.append(
                     ListRow(
-                        f"[Set] {read_value(card, 'display_title', 'raw_name', default=set_id)}",
+                        f"[题集] {read_value(card, 'display_title', 'raw_name', default=set_id)}",
                         payload=card,
                         row_id=f"set:{set_id}",
                     )
@@ -235,7 +255,7 @@ def _review_rows(state) -> list[ListRow]:
                         title = str(read_value(card, "display_title", "raw_title", default="")).strip()
                         rows.append(
                             ListRow(
-                                f"[Problem] {label} {title}".strip(),
+                                f"[题目] {label} {title}".strip(),
                                 payload=card,
                                 row_id=f"problem:{set_id}:{problem_id}",
                             )
@@ -246,7 +266,7 @@ def _review_rows(state) -> list[ListRow]:
                 if problem.problem_id in selected_ids:
                     rows.append(
                         ListRow(
-                            f"[Problem] {problem.label} {problem.title}".strip(),
+                            f"[题目] {problem.label} {problem.title}".strip(),
                             payload=problem,
                             row_id=f"problem:{set_id}:{problem.problem_id}",
                         )
@@ -322,22 +342,30 @@ def _attempt_rows(state) -> list[ListRow]:
 def _present_onboarding_rows(state) -> list[ListRow]:
     if state.onboarding.step == OnboardingStep.API_CONFIG:
         return [
-            ListRow("Open API and queue configuration", row_id="onboarding-api"),
-            ListRow(f"Solver profile: {state.onboarding.solver_profile_input or state.preferences.solver_profile}", row_id="onboarding-profile", disabled=True),
-            ListRow(f"Queue concurrency: {state.onboarding.queue_concurrency_input or state.preferences.queue_concurrency}", row_id="onboarding-concurrency", disabled=True),
+            ListRow("打开 API 与队列配置", row_id="onboarding-api"),
+            ListRow(
+                f"求解配置：{state.onboarding.solver_profile_input or state.preferences.solver_profile}",
+                row_id="onboarding-profile",
+                disabled=True,
+            ),
+            ListRow(
+                f"并发数：{state.onboarding.queue_concurrency_input or state.preferences.queue_concurrency}",
+                row_id="onboarding-concurrency",
+                disabled=True,
+            ),
         ]
     if state.onboarding.step == OnboardingStep.PTA_LOGIN:
         return [
-            ListRow("Open PTA login browser", row_id="onboarding-login"),
-            ListRow("Confirm login after browser auth", row_id="onboarding-confirm"),
-            ListRow(f"PTA status: {state.health.pta_label()}", row_id="onboarding-status", disabled=True),
+            ListRow("打开 PTA 登录浏览器", row_id="onboarding-login"),
+            ListRow("浏览器登录完成后确认", row_id="onboarding-confirm"),
+            ListRow(f"PTA 状态：{localize_text(state.health.pta_label())}", row_id="onboarding-status", disabled=True),
         ]
-    return [ListRow("Setup complete.", row_id="onboarding-done", disabled=True)]
+    return [ListRow("初始化流程已完成。", row_id="onboarding-done", disabled=True)]
 
 
 def _present_attempt_row(state, attempt: AttemptRecord) -> ListRow:
-    result = attempt.submission_result.kind if attempt.submission_result else "generated"
-    edited = " edited" if attempt.manually_edited else ""
+    result = localize_text(attempt.submission_result.kind if attempt.submission_result else "generated")
+    edited = " 已编辑" if attempt.manually_edited else ""
     selected_index = state.center_index(ScreenMode.ATTEMPTS)
     selected_attempt_id = ""
     attempts = state.data.attempts_for_current_item
@@ -350,13 +378,13 @@ def _present_attempt_row(state, attempt: AttemptRecord) -> ListRow:
 def _problem_set_prompt(item: object) -> str:
     explicit = read_text_block(item, "display_text", "row_text", "prompt")
     if explicit:
-        return explicit
+        return localize_text(explicit)
     title = str(read_value(item, "display_title", "name", "title", "label", default="")).strip()
-    subtitle = str(read_value(item, "display_subtitle", default="")).strip()
-    deadline = str(read_value(item, "display_deadline", default="")).strip()
-    status = str(read_value(item, "display_status", default="")).strip()
+    subtitle = localize_text(read_value(item, "display_subtitle", default=""))
+    deadline = localize_text(read_value(item, "display_deadline", default=""))
+    status = localize_text(read_value(item, "display_status", default=""))
     prefix = "[x]" if bool(read_value(item, "selected", default=False)) else "[ ]"
-    compact = " · ".join(part for part in (subtitle, deadline, status) if part)
+    compact = " | ".join(part for part in (subtitle, deadline, status) if part)
     if compact:
         return f"{prefix} {title}  |  {compact}".strip()
     return f"{prefix} {title}".strip()
@@ -365,10 +393,10 @@ def _problem_set_prompt(item: object) -> str:
 def _problem_prompt(item: object) -> str:
     explicit = read_text_block(item, "display_text", "row_text")
     if explicit:
-        return explicit
+        return localize_text(explicit)
     label = str(read_value(item, "label", "problem_label", default="")).strip()
     title = str(read_value(item, "display_title", "title", "problem_title", "name", default="")).strip()
-    status = str(read_value(item, "display_status", default="")).strip()
+    status = localize_text(read_value(item, "display_status", default=""))
     prefix = "[x]" if bool(read_value(item, "selected", default=False)) else "[ ]"
     body = f"{label} {title}".strip()
     if status:
@@ -379,27 +407,44 @@ def _problem_prompt(item: object) -> str:
 def _queue_prompt(item: object, *, is_current: bool) -> str:
     explicit = read_text_block(item, "display_text", "row_text")
     if explicit:
-        return explicit
+        return localize_text(explicit)
     problem = read_value(item, "problem", default=None)
-    label = str(read_value(item, "label", "problem_label", default=read_value(problem, "label", "problem_label", default="")) or "").strip()
-    title = str(read_value(item, "title", "display_title", "problem_title", default=read_value(problem, "title", "problem_title", default="")) or "").strip()
-    stage = str(read_value(item, "stage_label", default="") or "").strip()
-    status = str(read_value(item, "status_badge", "status_label", "status", default="") or "").strip()
+    label = str(
+        read_value(
+            item,
+            "label",
+            "problem_label",
+            default=read_value(problem, "label", "problem_label", default=""),
+        )
+        or ""
+    ).strip()
+    title = str(
+        read_value(
+            item,
+            "title",
+            "display_title",
+            "problem_title",
+            default=read_value(problem, "title", "problem_title", default=""),
+        )
+        or ""
+    ).strip()
+    stage = localize_text(read_value(item, "stage_label", default=""))
+    status = localize_text(read_value(item, "status_badge", "status_label", "status", default=""))
     attempts = read_value(item, "attempt_count", default=None)
     body = f"{label} {title}".strip() or str(read_value(item, "name", "id", default="")).strip()
     prefix = ">" if is_current else " "
     suffix_parts = [part for part in (status, stage) if part]
     if attempts not in {None, ""}:
-        suffix_parts.append(f"attempts {attempts}")
+        suffix_parts.append(f"尝试 {attempts}")
     if suffix_parts:
-        return f"{prefix} {body}  |  {' · '.join(suffix_parts)}".strip()
+        return f"{prefix} {body}  |  {' | '.join(suffix_parts)}".strip()
     return f"{prefix} {body}".strip()
 
 
 def _attempt_prompt(item: object, *, is_selected: bool) -> str:
     explicit = read_text_block(item, "display_text", "row_text")
     if explicit:
-        return explicit
+        return localize_text(explicit)
     version = read_value(item, "version", default=None)
     result = read_value(item, "verdict", "result_kind", "status", default=None)
     if result is None:
@@ -411,9 +456,9 @@ def _attempt_prompt(item: object, *, is_selected: bool) -> str:
     if version is not None:
         parts.append(f"v{version}")
     if result:
-        parts.append(f"[{result}]")
+        parts.append(f"[{localize_text(result)}]")
     if edited:
-        parts.append("edited")
+        parts.append("已编辑")
     return " ".join(part for part in parts if part).strip()
 
 
@@ -421,8 +466,8 @@ def _selection_summary(state) -> str:
     set_count = len(state.selected_sets)
     problem_count = sum(len(items) for items in state.selected_problems_by_set.values())
     if set_count == 0 and problem_count == 0:
-        return "No selections yet. Choose whole sets or individual problems to build a queue."
-    return f"Selected sets: {set_count}  |  Selected problems: {problem_count}  |  Space prepares review"
+        return "尚未选择任何题集或题目。"
+    return f"已选题集：{set_count}  |  已选题目：{problem_count}  |  空格进入确认"
 
 
 def _problem_step_subtitle(state) -> str:
@@ -433,8 +478,8 @@ def _problem_step_subtitle(state) -> str:
     elif state.current_problem_set_id:
         title = state.current_problem_set_id
     if title:
-        return f"Inside {title}. Space selects individual problems. Enter returns full context in the detail pane."
-    return "Select individual problems from the current set."
+        return f"当前题集：{title}。Z 选择单题，回车保持浏览并刷新右侧详情。"
+    return "在当前题集中选择单题。"
 
 
 def _queue_summary(state) -> str:
@@ -442,7 +487,7 @@ def _queue_summary(state) -> str:
     if snapshot is not None:
         summary = read_value(snapshot, "summary", default=None)
         if summary is not None:
-            return "Accepted: {accepted}  Failed: {failed}  Pending: {pending}  Running: {running}".format(
+            return "通过：{accepted}  |  失败：{failed}  |  等待：{pending}  |  运行中：{running}".format(
                 accepted=read_value(summary, "accepted", default=0),
                 failed=read_value(summary, "failed", default=0),
                 pending=read_value(summary, "pending", default=0),
@@ -457,8 +502,14 @@ def _attempt_summary(state) -> str:
     if not items and isinstance(source, list):
         items = list(source)
     if not items:
-        return "No attempts available for the current queue item."
-    return f"Attempts: {len(items)}  |  Detail mode: {state.ui.attempt_detail_mode}"
+        return "当前队列项还没有尝试记录。"
+    mode_label = {
+        "result": "结果",
+        "code": "代码",
+        "diff": "差异",
+        "prompt": "提示词",
+    }.get(state.ui.attempt_detail_mode, state.ui.attempt_detail_mode)
+    return f"尝试记录：{len(items)}  |  详情模式：{mode_label}"
 
 
 def _current_problem_set_card(state) -> object | None:

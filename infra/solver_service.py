@@ -99,10 +99,10 @@ class SolverService:
         try:
             from config import AI_API_KEY
         except Exception as exc:
-            return ("failed", f"Solver configuration could not be loaded: {exc}")
+            return ("failed", f"无法读取求解器配置：{exc}")
         if not AI_API_KEY:
-            return ("missing", "API key is missing.")
-        return ("ready", "Solver configuration is ready.")
+            return ("missing", "缺少 API Key。")
+        return ("ready", "求解器配置已就绪。")
 
     def _solver(self):
         if self.solver is None:

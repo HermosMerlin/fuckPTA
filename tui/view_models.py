@@ -31,6 +31,7 @@ class CenterPanelViewModel:
     step_title: str = ""
     step_subtitle: str = ""
     footer_summary: str = ""
+    is_loading_screen: bool = False
 
 
 @dataclass(slots=True)

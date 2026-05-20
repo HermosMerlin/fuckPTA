@@ -41,12 +41,12 @@ class ConfigurationUseCase:
         if runtime.api_key_configured:
             return ConfigurationResult(
                 configured=True,
-                message="API settings saved.",
+                message="API 配置已保存。",
                 preferences=preferences,
             )
         return ConfigurationResult(
             configured=False,
-            message="API key is still missing.",
+            message="仍然缺少 API Key。",
             preferences=preferences,
         )
 
@@ -54,6 +54,6 @@ class ConfigurationUseCase:
         saved = self.config_service.save_user_preferences(preferences)
         return ConfigurationResult(
             configured=self.config_service.get_runtime_config().api_key_configured,
-            message="Preferences saved.",
+            message="偏好设置已保存。",
             preferences=saved,
         )

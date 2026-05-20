@@ -53,7 +53,7 @@ class PresenterTests(unittest.TestCase):
         }
         state.selected_problems_by_set = {"set-1": {"p-2"}}
         rows = present_right_rows(state)
-        self.assertEqual(rows[0].row_id, "selected-sets")
+        self.assertEqual(rows, [])
 
     def test_attempt_right_panel_lists_modes(self) -> None:
         state = AppState()
@@ -95,8 +95,8 @@ class PresenterTests(unittest.TestCase):
         task.items[0].last_attempt_id = "attempt-1"
         state.queue.current_task = task
         body = present_detail_body(state)
-        self.assertIn("Submission policy: review_required", body)
-        self.assertIn("Item status: review_ready", body)
+        self.assertIn("提交策略：人工确认后提交", body)
+        self.assertIn("题目状态：等待确认", body)
 
     def test_onboarding_rows_use_live_preferences(self) -> None:
         state = AppState()
@@ -112,9 +112,9 @@ class PresenterTests(unittest.TestCase):
         state = AppState()
         state.center_view = "onboarding"
         state.onboarding.step = "api_config"
-        self.assertIn("API configuration", present_hint(state))
+        self.assertIn("API 配置", present_hint(state))
         state.modal_state = "preferences"
-        self.assertIn("switch fields", present_hint(state))
+        self.assertIn("切换字段", present_hint(state))
 
     def test_center_panel_prefers_problem_set_cards_snapshot(self) -> None:
         state = AppState()
@@ -138,7 +138,7 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(rows[0].row_id, "set-9")
         self.assertTrue(rows[0].prompt.startswith("[x]"))
         self.assertIn("Card Nine", rows[0].prompt)
-        self.assertIn("Due soon", rows[0].prompt)
+        self.assertIn("截止", rows[0].prompt)
 
     def test_center_panel_prefers_problem_cards_snapshot(self) -> None:
         state = AppState()
@@ -202,8 +202,8 @@ class PresenterTests(unittest.TestCase):
         rows = present_right_rows(state)
         self.assertEqual([row.row_id for row in rows[:4]], ["mode-result", "mode-code", "mode-diff", "mode-prompt"])
         detail = present_detail_body(state)
-        self.assertIn("Version: v3", detail)
-        self.assertIn("Accepted", detail)
+        self.assertIn("版本：v3", detail)
+        self.assertIn("通过", detail)
 
     def test_queue_snapshot_drives_queue_detail_and_rows(self) -> None:
         state = AppState()
@@ -258,7 +258,7 @@ class PresenterTests(unittest.TestCase):
         detail = present_detail_body(state)
         right_rows = present_right_rows(state)
         self.assertIn("Snapshot Alpha", rows[0].prompt)
-        self.assertIn("Actions: resume, submit_current, cancel", detail)
+        self.assertIn("可用操作：继续、提交当前版本、取消", detail)
         self.assertEqual(right_rows[0].row_id, "queue-lifecycle")
 
     def test_status_hint_and_modal_can_read_snapshot_fields(self) -> None:
@@ -277,10 +277,25 @@ class PresenterTests(unittest.TestCase):
         state.errors.ui_error = type("UiError", (), {"message": "Snapshot Error"})()
 
         modal = present_modal(state)
-        self.assertEqual(present_status(state), "PTA PTA Ready  |  API API Ready  |  Model gpt-x")
-        self.assertEqual(present_hint(state), "Esc closes the message.")
+        self.assertEqual(present_status(state), "PTA PTA 已就绪  |  API API 已就绪  |  模型 gpt-x")
+        self.assertEqual(present_hint(state), "Esc 关闭提示。")
         self.assertIsNotNone(modal)
         self.assertEqual(modal.body, "Snapshot Error")
+
+    def test_booting_state_renders_loading_screen(self) -> None:
+        state = AppState()
+        state.startup_phase = "booting"
+        rows = present_center_rows(state)
+        self.assertEqual(rows[0].row_id, "startup-0")
+        self.assertIn("正在启动", rows[0].prompt)
+
+    def test_review_right_panel_exposes_actions_in_chinese(self) -> None:
+        state = AppState()
+        state.center_view = "review_selection"
+        state.selected_sets.add("set-1")
+        rows = present_right_rows(state)
+        self.assertEqual([row.row_id for row in rows[:2]], ["review-prepare", "review-clear"])
+        self.assertEqual(rows[0].prompt, "准备队列")
 
 
 if __name__ == "__main__":

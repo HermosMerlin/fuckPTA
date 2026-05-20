@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tui.ui_text import localize_text
 from tui.view_models import read_value
 
 
@@ -35,9 +36,9 @@ def present_status(state) -> str:
                 default=read_value(snapshot, "model_name", "model", default="-"),
             )
         )
-        return f"PTA {pta}  |  API {api}  |  Model {model}"
+        return f"PTA {localize_text(pta)}  |  API {localize_text(api)}  |  模型 {model}"
     return (
-        f"PTA {state.health.pta_label()}  |  "
-        f"API {state.health.api_label()}  |  "
-        f"Model {state.health.model_name or '-'}"
+        f"PTA {localize_text(state.health.pta_label())}  |  "
+        f"API {localize_text(state.health.api_label())}  |  "
+        f"模型 {state.health.model_name or '-'}"
     )

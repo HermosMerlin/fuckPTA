@@ -153,6 +153,7 @@ if TEXTUAL_AVAILABLE:
     class AppShellTests(unittest.IsolatedAsyncioTestCase):
         class TestShell(AppShell):
             def on_mount(self) -> None:
+                self.auto_bootstrap = False
                 self.title = "Test"
                 self._rebuild_all()
 
@@ -178,7 +179,7 @@ if TEXTUAL_AVAILABLE:
                         phase="blocked",
                         health_snapshot=make_health_snapshot(api_state="missing", pta_state="ready"),
                         health=HealthState(api_state="missing", pta_session_state="readable", model_name="demo"),
-                        message="API key is missing.",
+                        message="缺少 API Key。",
                         onboarding_active=True,
                         onboarding_step="api_config",
                     )
@@ -224,27 +225,27 @@ if TEXTUAL_AVAILABLE:
                     "run.prepared",
                     task=make_task(),
                     queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(),
-                    message="Prepared queue.",
+                    message="已准备队列。",
                     missing_cache={},
                 )
                 app._command_start_queue = lambda: action(
                     "queue.event",
                     task=app.state.queue.current_task,
                     queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(),
-                    message="Queue started.",
+                    message="队列已开始。",
                 )
                 app._command_prepare_attempts_view = lambda task_id, item_id: action(
                     "attempts.loaded",
                     attempts=[make_attempt(1), make_attempt(2)],
                     attempt_list_snapshot=type("AttemptListSnapshot", (), {"attempts": []})(),
-                    message="Loaded attempts.",
+                    message="已加载尝试记录。",
                 )
                 app._rebuild_all()
 
                 app.dispatcher.dispatch(action("run.requested"))
                 self.assertEqual(app.state.center_view, "review_selection")
                 app.dispatcher.dispatch(action("run.confirmed"))
-                app.dispatcher.dispatch(action("run.prepared", task=make_task(), queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(), message="Prepared queue.", missing_cache={}))
+                app.dispatcher.dispatch(action("run.prepared", task=make_task(), queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(), message="已准备队列。", missing_cache={}))
                 self.assertEqual(app.state.center_view, "queue")
 
                 app.dispatcher.dispatch(action("attempts.open", item_index=app.state.center_index("queue")))
@@ -253,7 +254,7 @@ if TEXTUAL_AVAILABLE:
                         "attempts.loaded",
                         attempts=[make_attempt(1), make_attempt(2)],
                         attempt_list_snapshot=type("AttemptListSnapshot", (), {"attempts": []})(),
-                        message="Loaded attempts.",
+                        message="已加载尝试记录。",
                     )
                 )
                 self.assertEqual(app.state.center_view, "attempts")
@@ -273,7 +274,7 @@ if TEXTUAL_AVAILABLE:
                         phase="blocked",
                         health_snapshot=make_health_snapshot(api_state="missing", pta_state="missing"),
                         health=HealthState(api_state="missing", pta_session_state="missing", model_name="demo"),
-                        message="API key is missing.",
+                        message="缺少 API Key。",
                         onboarding_active=True,
                         onboarding_step="api_config",
                     )
@@ -295,7 +296,7 @@ if TEXTUAL_AVAILABLE:
                             (),
                             {
                                 "configured": True,
-                                "message": "API settings saved.",
+                                "message": "API 配置已保存。",
                                 "preferences": UserPreferences(solver_profile="balanced", queue_concurrency=3),
                             },
                         )(),
@@ -316,7 +317,7 @@ if TEXTUAL_AVAILABLE:
                 problem_sets=[make_problem_set("set-1", "One")],
                 return_view=return_view,
                 current_problem_set_id=return_set_id,
-                message="Problem sets refreshed.",
+                message="题集已刷新。",
             )
 
             async with app.run_test(size=(120, 36)) as pilot:
@@ -327,7 +328,7 @@ if TEXTUAL_AVAILABLE:
                         phase="blocked",
                         health_snapshot=make_health_snapshot(api_state="ready", pta_state="missing"),
                         health=HealthState(api_state="readable", pta_session_state="missing", model_name="demo"),
-                        message="PTA login required.",
+                        message="需要 PTA 登录。",
                         onboarding_active=True,
                         onboarding_step="pta_login",
                     )
@@ -342,7 +343,7 @@ if TEXTUAL_AVAILABLE:
                             {
                                 "success": True,
                                 "session_state": "readable",
-                                "message": "PTA login confirmed.",
+                                "message": "PTA 登录已确认。",
                                 "resume_action": "refresh_problem_sets",
                                 "error_kind": "",
                             },
@@ -352,6 +353,15 @@ if TEXTUAL_AVAILABLE:
                 await pilot.pause()
 
                 self.assertEqual(app.state.center_view, "sets")
+                app.dispatcher.dispatch(
+                    action(
+                        "problem_sets.refresh.completed",
+                        problem_sets=[make_problem_set("set-1", "One")],
+                        return_view="sets",
+                        current_problem_set_id="set-1",
+                        message="题集已刷新。",
+                    )
+                )
                 self.assertEqual(app.state.data.problem_sets[0].problem_set_id, "set-1")
 
         async def test_attempt_modes_can_switch_from_right_panel(self) -> None:
@@ -361,20 +371,20 @@ if TEXTUAL_AVAILABLE:
                 "run.prepared",
                 task=make_task(),
                 queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(),
-                message="Prepared queue.",
+                message="已准备队列。",
                 missing_cache={},
             )
             app._command_start_queue = lambda: action(
                 "queue.event",
                 task=app.state.queue.current_task,
                 queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(),
-                message="Queue started.",
+                message="队列已开始。",
             )
             app._command_prepare_attempts_view = lambda task_id, item_id: action(
                 "attempts.loaded",
                 attempts=[make_attempt(1), make_attempt(2)],
                 attempt_list_snapshot=type("AttemptListSnapshot", (), {"attempts": []})(),
-                message="Loaded attempts.",
+                message="已加载尝试记录。",
             )
 
             async with app.run_test(size=(120, 36)) as pilot:
@@ -389,7 +399,7 @@ if TEXTUAL_AVAILABLE:
                         "run.prepared",
                         task=make_task(),
                         queue_snapshot=type("QueueSnapshot", (), {"title": "Snapshot Queue", "items": []})(),
-                        message="Prepared queue.",
+                        message="已准备队列。",
                         missing_cache={},
                     )
                 )
@@ -399,7 +409,7 @@ if TEXTUAL_AVAILABLE:
                         "attempts.loaded",
                         attempts=[make_attempt(1), make_attempt(2)],
                         attempt_list_snapshot=type("AttemptListSnapshot", (), {"attempts": []})(),
-                        message="Loaded attempts.",
+                        message="已加载尝试记录。",
                     )
                 )
                 self.assertEqual(app.state.center_view, "attempts")
@@ -428,9 +438,12 @@ if TEXTUAL_AVAILABLE:
 
             async with app.run_test(size=(120, 36)) as pilot:
                 await pilot.pause()
+                app.state.startup_phase = "ready"
+                app.state.health = HealthState(pta_session_state="readable", api_state="readable", model_name="demo")
+                app.state.ui.health_snapshot = make_health_snapshot()
                 app.dispatcher.dispatch(action("navigation.open_set", set_id="set-1", cached=False, open_after=True))
                 app.dispatcher.dispatch(action("problem_set.load.failed", set_id="set-1", error="boom", open_after=True))
-                self.assertIn("Load failed", app.center_rows[0].prompt)
+                self.assertIn("加载失败", app.center_rows[0].prompt)
 
                 app.dispatcher.dispatch(action("navigation.open_set", set_id="set-1", cached=False, open_after=True))
                 app.dispatcher.dispatch(
@@ -450,10 +463,13 @@ if TEXTUAL_AVAILABLE:
             async with app.run_test(size=(120, 36)) as pilot:
                 await pilot.pause()
                 app.state.selected_sets.add("set-1")
+                app.state.startup_phase = "ready"
+                app.state.health = HealthState(pta_session_state="readable", api_state="readable", model_name="demo")
+                app.state.ui.health_snapshot = make_health_snapshot()
                 app._rebuild_all()
                 await pilot.pause()
-                self.assertIn("Step 1: Choose Problem Sets", app.query_one("#step-title").renderable)
-                self.assertIn("Selected sets: 1", app.query_one("#selection-summary").renderable)
+                self.assertIn("步骤 1：选择题集", str(app.query_one("#step-title").render()))
+                self.assertIn("已选题集：1", str(app.query_one("#selection-summary").render()))
 
         async def test_modal_input_order_is_driven_by_presenter(self) -> None:
             app = self.build_app(FakeStore())
@@ -481,7 +497,7 @@ if TEXTUAL_AVAILABLE:
                     "phase": "blocked",
                     "health_snapshot": snapshot,
                     "health": HealthState(api_state="missing", pta_session_state="readable", model_name="demo-model"),
-                    "message": "API key is missing.",
+                    "message": "缺少 API Key。",
                     "onboarding_active": True,
                     "onboarding_step": "api_config",
                     "should_refresh_sets": False,
@@ -543,7 +559,7 @@ if TEXTUAL_AVAILABLE:
                 "Plan",
                 (),
                 {
-                    "event": type("Event", (), {"task": task, "message": "Queue paused."})(),
+                    "event": type("Event", (), {"task": task, "message": "队列已暂停。"})(),
                 },
             )()
             app.queue_usecase.get_queue_snapshot = lambda task, lifecycle=None, last_message="": queue_snapshot
@@ -565,6 +581,45 @@ if TEXTUAL_AVAILABLE:
             result = app._command_prepare_attempts_view(task.task_id, "item-1")
             self.assertEqual(result.type, "attempts.loaded")
             self.assertIs(result.payload["attempt_list_snapshot"], attempt_snapshot)
+
+        async def test_startup_shows_loading_screen_before_sets_ready(self) -> None:
+            app = self.build_app(FakeStore())
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.startup_phase = "booting"
+                app.state.health = HealthState(pta_session_state="checking", api_state="checking", model_name="demo")
+                app._rebuild_all()
+                self.assertEqual(app.center_rows[0].row_id, "startup-0")
+                self.assertIn("正在启动", app.center_rows[0].prompt)
+
+        async def test_right_panel_cannot_focus_on_sets_without_actions(self) -> None:
+            store = FakeStore(problem_sets=[make_problem_set("set-1", "One")])
+            app = self.build_app(store)
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.data.problem_sets = [make_problem_set("set-1", "One")]
+                app.state.center_view = "sets"
+                app._rebuild_all()
+                app.action_move_right()
+                self.assertEqual(app.state.focus_region, "center")
+
+        async def test_focus_normalizes_when_right_panel_becomes_empty(self) -> None:
+            app = self.build_app(FakeStore())
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.center_view = "attempts"
+                app.state.data.attempts_for_current_item = [make_attempt(1), make_attempt(2)]
+                app.state.focus_region = "right"
+                app._rebuild_all()
+                self.assertEqual(app.state.focus_region, "right")
+
+                app.state.center_view = "sets"
+                app.state.data.attempts_for_current_item = []
+                app._rebuild_all()
+                self.assertEqual(app.state.focus_region, "center")
 else:
     class AppShellTests(unittest.TestCase):
         @unittest.skip("textual is not installed")

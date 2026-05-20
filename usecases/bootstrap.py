@@ -50,7 +50,7 @@ class BootstrapUseCase:
             return BootstrapResult(
                 phase=StartupPhase.BLOCKED,
                 health_snapshot=snapshot,
-                message=snapshot.api.detail or "API key is missing.",
+                message=snapshot.api.detail or "缺少 API Key。",
                 onboarding_active=True,
                 onboarding_step=OnboardingStep.API_CONFIG,
             )
@@ -58,7 +58,7 @@ class BootstrapUseCase:
             return BootstrapResult(
                 phase=StartupPhase.BLOCKED,
                 health_snapshot=snapshot,
-                message=snapshot.pta.detail or "PTA session is not ready.",
+                message=snapshot.pta.detail or "PTA 会话尚未就绪。",
                 onboarding_active=True,
                 onboarding_step=OnboardingStep.PTA_LOGIN,
             )
@@ -66,7 +66,7 @@ class BootstrapUseCase:
             phase=StartupPhase.READY,
             health_snapshot=snapshot,
             should_refresh_sets=True,
-            message="Ready. Refreshing problem sets.",
+            message="环境已就绪，正在刷新题集。",
         )
 
     def _health_snapshot(
@@ -78,8 +78,8 @@ class BootstrapUseCase:
     ) -> HealthSnapshot:
         if self.health_usecase is not None:
             return self.health_usecase.get_health_snapshot()
-        api_state, api_message = api_probe or ("missing", "API key missing.")
-        pta_state, pta_message = pta_probe or ("missing", "PTA session is missing.")
+        api_state, api_message = api_probe or ("missing", "缺少 API Key。")
+        pta_state, pta_message = pta_probe or ("missing", "未检测到 PTA 会话。")
         return HealthSnapshot(
             api=ApiHealth(
                 state=_coerce_api_state(api_state),
@@ -94,12 +94,12 @@ class BootstrapUseCase:
             ),
             browser=BrowserHealth(
                 state="unavailable",
-                label="Browser Unavailable",
+                label="浏览器不可用",
                 detail="",
             ),
             runtime=RuntimeHealth(
                 state="ready" if api_state == "readable" and pta_state == "readable" else "blocked",
-                label="Runtime",
+                label="运行状态",
                 detail="",
             ),
         )

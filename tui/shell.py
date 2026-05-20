@@ -53,6 +53,7 @@ from tui.presenters.hint_presenter import present_hint
 from tui.presenters.modal_presenter import present_modal
 from tui.presenters.right_panel_presenter import present_right_panel
 from tui.presenters.status_presenter import present_status
+from tui.ui_text import is_startup_loading_screen
 from tui.view_models import ListRow
 from usecases.auth import AuthUseCase
 from usecases.bootstrap import BootstrapUseCase
@@ -275,6 +276,7 @@ class AppShell(App[None]):
         Binding("x", "clear_or_queue_control", show=False),
         Binding("s", "submit_current", show=False),
         Binding("r", "context_refresh", show=False),
+        Binding("p", "open_preferences", show=False),
         Binding("l", "confirm_login", show=False),
         Binding("c", "attempt_detail_code", show=False),
         Binding("j", "attempt_detail_result", show=False),
@@ -284,6 +286,7 @@ class AppShell(App[None]):
 
     def __init__(self) -> None:
         super().__init__()
+        self.auto_bootstrap = True
         self.store = LocalStore()
         self.repo = TaskStoreRepository(self.store)
         self.config_service = ConfigService()
@@ -320,7 +323,7 @@ class AppShell(App[None]):
             api_state="checking",
             model_name=config.AI_MODEL,
         )
-        self.state.message = "Booting UI state."
+        self.state.message = "界面启动中。"
         if current_task is not None:
             if current_task.status == "paused":
                 self.state.queue.lifecycle = QUEUE_PAUSED
@@ -343,12 +346,12 @@ class AppShell(App[None]):
                 yield Static("", id="step-subtitle")
             with Horizontal(id="workspace"):
                 with Vertical(id="center-panel", classes="panel focused content-panel"):
-                    yield Static("Center", id="center-title", classes="panel-title")
+                    yield Static("主面板", id="center-title", classes="panel-title")
                     yield KeyboardOptionList(id="center-list")
                 with Vertical(id="right-panel", classes="panel context-panel"):
-                    yield Static("Details", id="detail-title", classes="panel-title")
+                    yield Static("详情", id="detail-title", classes="panel-title")
                     yield Static("", id="detail-body")
-                    yield Static("Actions", id="right-title", classes="panel-title")
+                    yield Static("操作", id="right-title", classes="panel-title")
                     yield KeyboardOptionList(id="right-list")
             with Vertical(id="footer-bar"):
                 yield Static("", id="selection-summary")
@@ -359,11 +362,11 @@ class AppShell(App[None]):
         with Vertical(id="modal-panel", classes="panel hidden"):
             yield Static("", id="modal-title", classes="panel-title")
             yield Static("", id="modal-body")
-            yield Static("API key", id="api-key-label", classes="modal-field-label")
-            yield Input(placeholder="Paste API key here", id="api-key-input")
-            yield Static("Solver profile", id="solver-profile-label", classes="modal-field-label")
-            yield Input(placeholder="focused or balanced", id="solver-profile-input")
-            yield Static("Queue concurrency", id="queue-concurrency-label", classes="modal-field-label")
+            yield Static("API Key", id="api-key-label", classes="modal-field-label")
+            yield Input(placeholder="在这里粘贴 API Key", id="api-key-input")
+            yield Static("求解配置", id="solver-profile-label", classes="modal-field-label")
+            yield Input(placeholder="focused 或 balanced", id="solver-profile-input")
+            yield Static("队列并发数", id="queue-concurrency-label", classes="modal-field-label")
             yield Input(placeholder="1", id="queue-concurrency-input")
 
     def on_mount(self) -> None:
@@ -371,7 +374,8 @@ class AppShell(App[None]):
         self.sub_title = "State-driven TUI"
         self._rebuild_all()
         self.set_interval(0.12, self._tick_status_animation)
-        self.dispatcher.dispatch(action("bootstrap.requested"))
+        if self.auto_bootstrap:
+            self.dispatcher.dispatch(action("bootstrap.requested"))
 
     def on_unmount(self) -> None:
         self.repo.clear_problem_set_cache()
@@ -547,24 +551,24 @@ class AppShell(App[None]):
                 preferences=self.state.preferences,
             )
         except Exception as exc:
-            return action("run.prepare.failed", reason=f"Prepare run failed: {exc}")
+            return action("run.prepare.failed", reason=f"准备队列失败：{exc}")
         queue_snapshot = self.queue_usecase.get_queue_snapshot(
             prepared.task,
             lifecycle=QUEUE_PAUSED if prepared.task.status == "paused" else prepared.task.status,
-            last_message=f"Prepared queue for {prepared.set_count} set(s) / {prepared.problem_count} problem(s).",
+            last_message=f"已准备队列：{prepared.set_count} 个题集 / {prepared.problem_count} 道题目。",
         )
         return action(
             "run.prepared",
             task=prepared.task,
             queue_snapshot=queue_snapshot,
-            message=f"Prepared queue for {prepared.set_count} set(s) / {prepared.problem_count} problem(s).",
+            message=f"已准备队列：{prepared.set_count} 个题集 / {prepared.problem_count} 道题目。",
             missing_cache=prepared.missing_cache,
         )
 
     def _command_start_queue(self):
         task = self.state.queue.current_task
         if task is None:
-            return action("queue.start.failed", error="No queue is ready to run.")
+            return action("queue.start.failed", error="当前没有可运行的队列。")
         try:
             plan = self.queue_usecase.run_queue(
                 task,
@@ -572,7 +576,7 @@ class AppShell(App[None]):
                 should_pause=lambda: self.state.pause_requested,
             )
         except Exception as exc:
-            return action("queue.start.failed", error=f"Queue run failed: {exc}")
+            return action("queue.start.failed", error=f"队列运行失败：{exc}")
         queue_snapshot = self.queue_usecase.get_queue_snapshot(
             plan.event.task,
             lifecycle=plan.event.task.status,
@@ -592,7 +596,7 @@ class AppShell(App[None]):
                 "attempts.loaded",
                 attempts=[],
                 attempt_list_snapshot=None,
-                message="No task is available.",
+                message="当前没有可用任务。",
             )
         item = next((candidate for candidate in task.items if candidate.item_id == item_id), None)
         attempts = self.workflow.load_attempts_for_item(task, item)
@@ -604,17 +608,17 @@ class AppShell(App[None]):
             "attempts.loaded",
             attempts=attempts,
             attempt_list_snapshot=attempt_list_snapshot,
-            message=f"Loaded {len(attempts)} attempt(s).",
+            message=f"已加载 {len(attempts)} 条尝试记录。",
         )
 
     def _command_submit_current(self):
         task = self.state.queue.current_task
         if task is None:
-            return action("queue.start.failed", error="No current task to submit.")
+            return action("queue.start.failed", error="当前没有可提交的任务。")
         try:
             event = self.queue_usecase.submit_current(task)
         except Exception as exc:
-            return action("queue.start.failed", error=f"Submit failed: {exc}")
+            return action("queue.start.failed", error=f"提交失败：{exc}")
         queue_snapshot = self.queue_usecase.get_queue_snapshot(
             event.task,
             lifecycle=event.task.status,
@@ -642,6 +646,7 @@ class AppShell(App[None]):
             self.modal_panel = modal_panel
             self.center_rows = center_panel.rows
             self.right_rows = right_panel.supplement_rows
+            self._normalize_navigation_state(center_panel=center_panel)
             self._refresh_list("center-list", self.center_rows, self.state.center_index(self.state.center_view))
             self._refresh_list("right-list", self.right_rows, self.right_highlight)
             self.query_one("#step-title", Static).update(center_panel.step_title or center_panel.title)
@@ -705,9 +710,10 @@ class AppShell(App[None]):
         widget.clear_options()
         for row in rows:
             widget.add_option(Option(row.prompt, disabled=row.disabled))
-        if rows:
-            safe_index = min(max(highlight, 0), len(rows) - 1)
-            widget.highlighted = safe_index
+        if not rows:
+            widget.highlighted = None
+            return
+        widget.highlighted = self._normalize_row_index(rows, highlight)
 
     def _refresh_focus_classes(self) -> None:
         center = self.query_one("#center-panel", Vertical)
@@ -794,7 +800,7 @@ class AppShell(App[None]):
     def _current_center_row(self) -> ListRow:
         if not self.center_rows:
             return ListRow("", row_id="")
-        index = min(max(self.state.center_index(self.state.center_view), 0), len(self.center_rows) - 1)
+        index = self._normalize_row_index(self.center_rows, self.state.center_index(self.state.center_view))
         return self.center_rows[index]
 
     def _current_left_row(self) -> ListRow:
@@ -803,7 +809,7 @@ class AppShell(App[None]):
     def _current_right_row(self) -> ListRow:
         if not self.right_rows:
             return ListRow("", row_id="")
-        index = min(max(self.right_highlight, 0), len(self.right_rows) - 1)
+        index = self._normalize_row_index(self.right_rows, self.right_highlight)
         return self.right_rows[index]
 
     def _center_row_count(self) -> int:
@@ -825,6 +831,70 @@ class AppShell(App[None]):
                 max(index, 0),
                 max(0, len(self.state.queue.current_task.items) - 1),
             )
+
+    def _normalize_row_index(self, rows: list[ListRow], index: int) -> int:
+        if not rows:
+            return 0
+        return min(max(index, 0), len(rows) - 1)
+
+    def _has_rows(self, region: str) -> bool:
+        if region == "center":
+            return bool(self.center_rows)
+        if region == "right":
+            return bool(self.right_rows)
+        return False
+
+    def _region_has_real_actions(self, region: str) -> bool:
+        if region == "center":
+            return bool(self.center_rows)
+        if region != "right":
+            return False
+        return any(not row.disabled for row in self.right_rows)
+
+    def _page_allows_right_focus(self, center_panel=None) -> bool:
+        if self.state.center_view not in {ScreenMode.REVIEW_SELECTION, ScreenMode.QUEUE, ScreenMode.ATTEMPTS}:
+            return False
+        if center_panel is not None and getattr(center_panel, "is_loading_screen", False):
+            return False
+        if is_startup_loading_screen(self.state):
+            return False
+        return self._region_has_real_actions("right")
+
+    def _normalize_navigation_state(self, *, center_panel=None) -> None:
+        self.state.set_center_index(
+            self.state.center_view,
+            self._normalize_row_index(self.center_rows, self.state.center_index(self.state.center_view)),
+        )
+        self.right_highlight = self._normalize_row_index(self.right_rows, self.right_highlight)
+
+        if not self._page_allows_right_focus(center_panel=center_panel):
+            self.right_highlight = 0
+            if self.state.focus_region == "right":
+                self.state.focus_region = "center"
+
+        if self.state.focus_region == "right" and not self._has_rows("right"):
+            self.state.focus_region = "center"
+        elif self.state.focus_region == "center" and not self._has_rows("center"):
+            if self._page_allows_right_focus(center_panel=center_panel):
+                self.state.focus_region = "right"
+            else:
+                self.state.focus_region = "center"
+
+        if not self._has_rows("center") and not self._has_rows("right"):
+            self.state.focus_region = "center"
+
+    def _move_highlight(self, region: str, delta: int) -> None:
+        if region == "center":
+            if not self.center_rows:
+                return
+            current = self._normalize_row_index(self.center_rows, self.state.center_index(self.state.center_view))
+            self._set_center_index(self._normalize_row_index(self.center_rows, current + delta))
+            return
+        if region == "right":
+            if not self.right_rows:
+                return
+            current = self._normalize_row_index(self.right_rows, self.right_highlight)
+            self.right_highlight = self._normalize_row_index(self.right_rows, current + delta)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         input_ids = self._modal_input_ids()
@@ -855,30 +925,29 @@ class AppShell(App[None]):
     def action_move_up(self) -> None:
         if self.state.modal_state is not None:
             return
-        if self.state.focus_region == "center":
-            self._set_center_index(max(0, self.state.center_index(self.state.center_view) - 1))
-        elif self.state.focus_region == "right":
-            self.right_highlight = max(0, self.right_highlight - 1)
+        self._normalize_navigation_state()
+        self._move_highlight(self.state.focus_region, -1)
         self._rebuild_all()
 
     def action_move_down(self) -> None:
         if self.state.modal_state is not None:
             return
-        if self.state.focus_region == "center":
-            self._set_center_index(
-                min(max(0, self._center_row_count() - 1), self.state.center_index(self.state.center_view) + 1)
-            )
-        elif self.state.focus_region == "right":
-            self.right_highlight = min(max(0, self._right_row_count() - 1), self.right_highlight + 1)
+        self._normalize_navigation_state()
+        self._move_highlight(self.state.focus_region, 1)
         self._rebuild_all()
 
     def action_move_left(self) -> None:
         if self.state.modal_state is not None:
             return
+        self._normalize_navigation_state()
         self.dispatcher.dispatch(action("focus.set", focus_region="center"))
 
     def action_move_right(self) -> None:
         if self.state.modal_state is not None:
+            return
+        self._normalize_navigation_state()
+        if not self._page_allows_right_focus():
+            self._rebuild_all()
             return
         self.dispatcher.dispatch(action("focus.set", focus_region="right"))
 
@@ -886,13 +955,18 @@ class AppShell(App[None]):
         if self.state.modal_state is not None:
             self._focus_next_modal_input()
             return
-        self.dispatcher.dispatch(action("focus.next"))
+        self._normalize_navigation_state()
+        if self.state.focus_region == "center" and self._page_allows_right_focus():
+            self.dispatcher.dispatch(action("focus.set", focus_region="right"))
+            return
+        self.dispatcher.dispatch(action("focus.set", focus_region="center"))
 
     def action_focus_previous_region(self) -> None:
         if self.state.modal_state is not None:
             self._focus_next_modal_input(reverse=True)
             return
-        self.dispatcher.dispatch(action("focus.previous"))
+        self._normalize_navigation_state()
+        self.dispatcher.dispatch(action("focus.set", focus_region="center"))
 
     def action_escape_back(self) -> None:
         if self.state.modal_state is not None:
@@ -910,6 +984,7 @@ class AppShell(App[None]):
         if self.state.modal_state in {ModalState.NOTICE, ModalState.EXECUTION_LOCKED}:
             self.dispatcher.dispatch(action("modal.close"))
             return
+        self._normalize_navigation_state()
         if self.state.center_view == ScreenMode.ONBOARDING:
             row = self._current_center_row()
             if self.state.onboarding.step == OnboardingStep.API_CONFIG and row.row_id == "onboarding-api":
@@ -924,16 +999,22 @@ class AppShell(App[None]):
             return
         if self.state.focus_region == "right":
             row = self._current_right_row()
-            if row.row_id == "preferences":
-                self.dispatcher.dispatch(action("preferences.open"))
+            if row.disabled:
                 return
             if self.state.center_view == ScreenMode.REVIEW_SELECTION and row.row_id == "review-clear":
                 self.dispatcher.dispatch(action("selection.clear"))
+                return
+            if self.state.center_view == ScreenMode.REVIEW_SELECTION and row.row_id == "review-prepare":
+                self.dispatcher.dispatch(action("run.confirmed"))
                 return
             if self.state.center_view == ScreenMode.QUEUE and row.row_id == "queue-open-attempts":
                 self.dispatcher.dispatch(
                     action("attempts.open", item_index=self.state.center_index(ScreenMode.QUEUE))
                 )
+                return
+            if self.state.center_view == ScreenMode.QUEUE and row.row_id == "queue-submit-current":
+                self.dispatcher.dispatch(action("queue.submit.requested"))
+                return
             elif self.state.center_view == ScreenMode.ATTEMPTS and row.row_id.startswith("mode-"):
                 self.dispatcher.dispatch(action("attempts.detail_mode.set", mode=row.row_id.replace("mode-", "")))
             return
@@ -976,9 +1057,7 @@ class AppShell(App[None]):
         self.dispatcher.dispatch(action("run.requested"))
 
     def action_toggle_selection(self) -> None:
-        if self.state.focus_region == "right" and self.state.right_panel_mode == "task_list":
-            self._remove_pending_selection()
-            return
+        self._normalize_navigation_state()
         if self.state.focus_region != "center":
             return
         row = self._current_center_row()
@@ -997,7 +1076,11 @@ class AppShell(App[None]):
             self.dispatcher.dispatch(action("selection.remove_pending", set_id=set_id, problem_id=problem_id))
 
     def action_toggle_right_panel(self) -> None:
-        self.dispatcher.dispatch(action("focus.set", focus_region="right"))
+        self._normalize_navigation_state()
+        if self._page_allows_right_focus():
+            self.dispatcher.dispatch(action("focus.set", focus_region="right"))
+            return
+        self._rebuild_all()
 
     def action_clear_or_queue_control(self) -> None:
         if self.state.center_view in {ScreenMode.SETS, ScreenMode.PROBLEMS, ScreenMode.REVIEW_SELECTION}:
@@ -1012,6 +1095,11 @@ class AppShell(App[None]):
     def action_submit_current(self) -> None:
         if self.state.center_view == ScreenMode.QUEUE:
             self.dispatcher.dispatch(action("queue.submit.requested"))
+
+    def action_open_preferences(self) -> None:
+        if self.state.modal_state is not None:
+            return
+        self.dispatcher.dispatch(action("preferences.open"))
 
     def action_context_refresh(self) -> None:
         if self.state.center_view == ScreenMode.PROBLEMS and self.state.current_problem_set_id:

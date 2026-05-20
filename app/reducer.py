@@ -37,11 +37,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         _sync_health_snapshot(
             next_state,
             api_state="checking",
-            api_detail="Checking API configuration.",
+            api_detail="正在检查 API 配置。",
             pta_state="checking",
-            pta_detail="Checking PTA session.",
+            pta_detail="正在检查 PTA 会话。",
             runtime_state="booting",
-            runtime_detail="Checking API and PTA health.",
+            runtime_detail="正在检查 API 与 PTA 状态。",
         )
         commands.append(BootstrapCheckCommand(group="startup"))
         return next_state, commands
@@ -91,7 +91,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "notice.show":
         _open_notice(
             next_state,
-            title=str(payload.get("title", "Notice")),
+            title=str(payload.get("title", "提示")),
             body=str(payload["message"]),
         )
         return next_state, commands
@@ -156,9 +156,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         _sync_health_snapshot(
             next_state,
             pta_state="checking",
-            pta_detail="Refreshing problem sets.",
+            pta_detail="正在刷新题集。",
             runtime_state="booting" if _effective_api_state(next_state) == "ready" else "blocked",
-            runtime_detail="Refreshing problem sets.",
+            runtime_detail="正在刷新题集。",
         )
         commands.append(
             RefreshProblemSetsCommand(
@@ -173,13 +173,13 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.data.problem_sets = list(payload["problem_sets"])
         next_state.data.problem_set_cards = payload.get("problem_set_cards")
         next_state.health.pta_session_state = "readable"
-        next_state.health.pta_message = "problem sets refreshed"
+        next_state.health.pta_message = "题集已刷新。"
         _sync_health_snapshot(
             next_state,
             pta_state="ready",
-            pta_detail="Problem sets refreshed.",
+            pta_detail="题集已刷新。",
             runtime_state="ready" if _effective_api_state(next_state) == "ready" else "blocked",
-            runtime_detail=str(payload.get("message", "Problem sets refreshed.")),
+            runtime_detail=str(payload.get("message", "题集已刷新。")),
         )
         next_state.errors.refresh_error = ""
         next_state.ui.notice_content = ""
@@ -198,7 +198,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if next_state.center_view == ScreenMode.ONBOARDING:
             next_state.center_view = ScreenMode.SETS
         next_state.set_center_index(next_state.center_view, 0)
-        next_state.message = str(payload.get("message", "Problem sets refreshed."))
+        next_state.message = str(payload.get("message", "题集已刷新。"))
         return next_state, commands
 
     if action.type == "problem_sets.refresh.failed":
@@ -213,11 +213,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         )
         next_state.errors.refresh_error = error
         next_state.errors.last_user_visible_error = error
-        next_state.message = f"Refresh failed: {error}"
+        next_state.message = f"刷新失败：{error}"
         _open_notice(
             next_state,
-            title="Problem Set Refresh Failed",
-            body=f"Failed to refresh problem sets.\n\n{error}",
+            title="题集刷新失败",
+            body=f"刷新题集失败。\n\n{error}",
         )
         return next_state, commands
 
@@ -234,15 +234,15 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if payload.get("open_after", False):
             next_state.center_view = ScreenMode.PROBLEMS
         next_state.health.pta_session_state = "readable"
-        next_state.health.pta_message = "problem list loaded"
+        next_state.health.pta_message = "题目列表已加载。"
         _sync_health_snapshot(
             next_state,
             pta_state="ready",
-            pta_detail="Problem list loaded.",
+            pta_detail="题目列表已加载。",
             runtime_state="ready" if _effective_api_state(next_state) == "ready" else "blocked",
-            runtime_detail=f"Loaded problem set {set_id}.",
+            runtime_detail=f"已加载题集 {set_id}。",
         )
-        next_state.message = f"Loaded {len(next_state.data.problem_cache[set_id])} problems."
+        next_state.message = f"已加载 {len(next_state.data.problem_cache[set_id])} 道题目。"
         return next_state, commands
 
     if action.type == "problem_set.load.failed":
@@ -262,7 +262,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             runtime_detail=error,
         )
         next_state.errors.last_user_visible_error = error
-        next_state.message = f"Load failed: {error}"
+        next_state.message = f"加载失败：{error}"
         return next_state, commands
 
     if action.type == "selection.toggle_set":
@@ -331,7 +331,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if next_state.center_view == ScreenMode.REVIEW_SELECTION and next_state.selection_count() == 0:
             next_state.center_view = ScreenMode.SETS
             next_state.focus_region = "center"
-            next_state.message = "Selection is empty. Back to problem sets."
+            next_state.message = "选择已清空，已返回题集页。"
         return next_state, commands
 
     if action.type == "selection.clear":
@@ -343,7 +343,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if next_state.center_view == ScreenMode.REVIEW_SELECTION:
             next_state.center_view = ScreenMode.SETS
             next_state.focus_region = "center"
-            next_state.message = "Selection cleared. Back to problem sets."
+            next_state.message = "已清空选择，已返回题集页。"
         return next_state, commands
 
     if action.type == "ui.toggle_right_panel":
@@ -388,9 +388,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         _sync_health_snapshot(
             next_state,
             api_state="checking",
-            api_detail="Saving API configuration.",
+            api_detail="正在保存 API 配置。",
             runtime_state="booting",
-            runtime_detail="Saving API configuration.",
+            runtime_detail="正在保存 API 配置。",
         )
         next_state.focus_region = "modal"
         commands.append(
@@ -426,18 +426,18 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
                 next_state.center_view = ScreenMode.ONBOARDING
                 next_state.onboarding.last_auth_error_kind = ""
                 next_state.onboarding.last_auth_message = ""
-                next_state.message = "API settings saved. Continue with PTA login."
+                next_state.message = "API 配置已保存，请继续完成 PTA 登录。"
                 _open_notice(
                     next_state,
-                    title="API Saved",
-                    body="API settings saved. Continue with PTA login.",
+                    title="API 配置已保存",
+                    body="API 配置已保存，请继续完成 PTA 登录。",
                 )
             else:
                 next_state.modal_state = ModalState.NONE
                 next_state.ui.modal_payload = {}
                 _open_notice(
                     next_state,
-                    title="API Saved",
+                    title="API 配置已保存",
                     body=result.message,
                 )
         else:
@@ -468,7 +468,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.ui.modal_payload = {}
             _open_notice(
                 next_state,
-                title="Preferences Saved",
+                title="偏好设置已保存",
                 body=str(result.message),
             )
         else:
@@ -484,9 +484,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         _sync_health_snapshot(
             next_state,
             pta_state="logging_in",
-            pta_detail="Opening PTA login browser.",
+            pta_detail="正在打开 PTA 登录浏览器。",
             runtime_state="booting" if _effective_api_state(next_state) == "ready" else "blocked",
-            runtime_detail="Manual PTA login is in progress.",
+            runtime_detail="正在等待手动完成 PTA 登录。",
         )
         commands.append(
             OpenManualLoginBrowserCommand(group="auth", resume_action=resume_action)
@@ -560,7 +560,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.focus_region = "center"
             next_state.modal_state = ModalState.NONE
             next_state.ui.modal_payload = {}
-            next_state.health.pta_message = "PTA login confirmed. Refreshing problem sets."
+            next_state.health.pta_message = "PTA 登录已确认，正在刷新题集。"
             next_state.message = next_state.health.pta_message
             next_state.onboarding.last_auth_error_kind = ""
             next_state.onboarding.last_auth_message = ""
@@ -586,11 +586,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "run.requested":
         if next_state.selection_count() == 0:
-            next_state.message = "No problems selected."
+            next_state.message = "请先选择题集或题目。"
             return next_state, commands
         if _effective_api_state(next_state) != "ready" or _effective_pta_state(next_state) != "ready":
             next_state.modal_state = ModalState.EXECUTION_LOCKED
-            next_state.ui.notice_content = "Queue execution is locked until API and PTA are both ready."
+            next_state.ui.notice_content = "只有 API 和 PTA 都就绪后，才能执行队列。"
             next_state.focus_region = "modal"
             return next_state, commands
         if next_state.center_view != ScreenMode.REVIEW_SELECTION:
@@ -598,7 +598,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.center_view = ScreenMode.REVIEW_SELECTION
         next_state.set_center_index(ScreenMode.REVIEW_SELECTION, 0)
         next_state.focus_region = "center"
-        next_state.message = "Review the selected scope before queue preparation."
+        next_state.message = "请先确认选择范围，再准备队列。"
         return next_state, commands
 
     if action.type == "run.confirmed":
@@ -646,7 +646,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "queue.start.requested":
         if next_state.queue.current_task is None:
-            next_state.message = "No queue is ready to run."
+            next_state.message = "当前没有可运行的队列。"
             return next_state, commands
         next_state.queue_state = QUEUE_RUNNING
         next_state.queue.worker_active = True
@@ -662,7 +662,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "queue.pause.requested":
         next_state.queue_state = QUEUE_PAUSE_REQUESTED
         next_state.queue.pause_requested = True
-        next_state.message = "Pause requested."
+        next_state.message = "已请求暂停队列。"
         return next_state, commands
 
     if action.type == "queue.event":
@@ -695,7 +695,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "queue.submit.requested":
         if next_state.queue.current_task is None:
-            next_state.message = "No current task to submit."
+            next_state.message = "当前没有可提交的队列任务。"
             return next_state, commands
         next_state.queue.worker_active = True
         commands.append(SubmitCurrentAttemptCommand(group="queue"))
@@ -704,11 +704,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "attempts.open":
         task = next_state.queue.current_task
         if task is None:
-            next_state.message = "No queue selected."
+            next_state.message = "当前没有可查看的队列。"
             return next_state, commands
         item_index = int(payload["item_index"])
         if not (0 <= item_index < len(task.items)):
-            next_state.message = "No queue item selected."
+            next_state.message = "当前没有选中的队列项。"
             return next_state, commands
         task.current_index = item_index
         item = task.items[item_index]
@@ -772,20 +772,20 @@ def _draft_queue_concurrency(state: AppState, raw_value: object | None = None) -
 
 def _auth_notice_title(error_kind: str) -> str:
     return {
-        "browser_launch_failed": "Login Browser Failed",
-        "login_incomplete": "Login Incomplete",
-        "session_unreadable": "Session Unreadable",
-        "auth_probe_failed": "Login Probe Failed",
-    }.get(error_kind, "PTA Login")
+        "browser_launch_failed": "登录浏览器打开失败",
+        "login_incomplete": "登录尚未完成",
+        "session_unreadable": "会话无法读取",
+        "auth_probe_failed": "登录验证失败",
+    }.get(error_kind, "PTA 登录")
 
 
 def _auth_notice_body(error_kind: str, message: str) -> str:
     prefix = {
-        "browser_launch_failed": "The browser could not be opened for manual PTA login.",
-        "login_incomplete": "PTA login has not completed yet in the browser session.",
-        "session_unreadable": "The PTA session could not be read after login.",
-        "auth_probe_failed": "PTA login could not be verified after the browser step.",
-    }.get(error_kind, "PTA login requires attention.")
+        "browser_launch_failed": "无法打开用于 PTA 手动登录的浏览器。",
+        "login_incomplete": "浏览器中的 PTA 登录尚未完成。",
+        "session_unreadable": "登录后仍无法读取 PTA 会话。",
+        "auth_probe_failed": "浏览器登录完成后，PTA 登录验证失败。",
+    }.get(error_kind, "PTA 登录需要处理。")
     if message:
         return f"{prefix}\n\n{message}"
     return prefix
@@ -935,38 +935,38 @@ def _runtime_state(api_state: str, pta_state: str) -> str:
 
 def _api_label(state: str) -> str:
     return {
-        "missing": "Missing API",
-        "checking": "Checking API",
-        "ready": "API Ready",
-        "failed": "API Failed",
+        "missing": "未配置 API",
+        "checking": "检查 API 中",
+        "ready": "API 已就绪",
+        "failed": "API 不可用",
     }.get(state, state)
 
 
 def _pta_label(state: str) -> str:
     return {
-        "missing": "Missing PTA Session",
-        "checking": "Checking PTA",
-        "logging_in": "Logging Into PTA",
-        "ready": "PTA Ready",
-        "expired": "PTA Session Expired",
-        "failed": "PTA Failed",
+        "missing": "未检测到 PTA 会话",
+        "checking": "检查 PTA 中",
+        "logging_in": "PTA 登录中",
+        "ready": "PTA 已就绪",
+        "expired": "PTA 会话已过期",
+        "failed": "PTA 不可用",
     }.get(state, state)
 
 
 def _browser_label(state: str) -> str:
     return {
-        "hidden": "Hidden Browser",
-        "visible_login": "Visible Login Browser",
-        "detached": "Detached Browser",
-        "unavailable": "Browser Unavailable",
+        "hidden": "隐藏浏览器",
+        "visible_login": "登录浏览器",
+        "detached": "浏览器已断开",
+        "unavailable": "浏览器不可用",
     }.get(state, state)
 
 
 def _runtime_label(state: str) -> str:
     return {
-        "booting": "Booting",
-        "blocked": "Blocked",
-        "ready": "Ready",
+        "booting": "启动中",
+        "blocked": "已阻塞",
+        "ready": "就绪",
     }.get(state, state)
 
 

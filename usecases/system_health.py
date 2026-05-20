@@ -46,8 +46,8 @@ class SystemHealthUseCase:
                 state=api_state,
                 label=_api_label(api_state),
                 detail=solver_detail,
-                model=runtime.model,
-                base_url=runtime.base_url,
+                model=str(getattr(runtime, "model", "") or ""),
+                base_url=str(getattr(runtime, "base_url", "") or ""),
             ),
             pta=PtaHealth(
                 state=pta_state,
@@ -91,49 +91,49 @@ class SystemHealthUseCase:
         pta_detail: str,
     ) -> str:
         if api_state == "ready" and pta_state == "ready":
-            return "Ready to load problem sets and run tasks."
+            return "可以加载题集并运行队列。"
         if api_state != "ready":
-            return solver_detail or "API configuration is not ready."
+            return solver_detail or "API 配置尚未就绪。"
         if pta_state == "missing":
-            return "PTA session is missing."
+            return "未检测到 PTA 会话。"
         if pta_state == "expired":
-            return pta_detail or f"PTA session state is {session_state}."
+            return pta_detail or f"PTA 会话状态为 {session_state}。"
         if pta_state == "logging_in":
-            return "PTA login is still in progress."
-        return pta_detail or "Runtime is blocked."
+            return "PTA 登录仍在进行中。"
+        return pta_detail or "当前环境被阻塞。"
 
 
 def _api_label(state: str) -> str:
     return {
-        "missing": "Missing API",
-        "checking": "Checking API",
-        "ready": "API Ready",
-        "failed": "API Failed",
+        "missing": "未配置 API",
+        "checking": "检查 API 中",
+        "ready": "API 已就绪",
+        "failed": "API 不可用",
     }.get(state, state)
 
 
 def _pta_label(state: str) -> str:
     return {
-        "missing": "Missing PTA Session",
-        "logging_in": "Logging Into PTA",
-        "ready": "PTA Ready",
-        "expired": "PTA Session Expired",
-        "failed": "PTA Failed",
+        "missing": "未检测到 PTA 会话",
+        "logging_in": "PTA 登录中",
+        "ready": "PTA 已就绪",
+        "expired": "PTA 会话已过期",
+        "failed": "PTA 不可用",
     }.get(state, state)
 
 
 def _browser_label(state: str) -> str:
     return {
-        "hidden": "Hidden Browser",
-        "visible_login": "Visible Login Browser",
-        "detached": "Detached Browser",
-        "unavailable": "Browser Unavailable",
+        "hidden": "隐藏浏览器",
+        "visible_login": "登录浏览器",
+        "detached": "浏览器已断开",
+        "unavailable": "浏览器不可用",
     }.get(state, state)
 
 
 def _runtime_label(state: str) -> str:
     return {
-        "booting": "Booting",
-        "blocked": "Blocked",
-        "ready": "Ready",
+        "booting": "启动中",
+        "blocked": "已阻塞",
+        "ready": "就绪",
     }.get(state, state)
