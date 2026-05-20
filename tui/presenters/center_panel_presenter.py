@@ -176,16 +176,12 @@ def _present_queue(state) -> CenterPanelViewModel:
     if not rows:
         rows = [ListRow("当前没有执行任务。", row_id="queue-empty", disabled=True)]
 
-    footer = "↑↓ 选择题目，Space 继续/提交当前题，X 暂停。"
-    if _queue_submit_available(state):
-        footer = "↑↓ 选择题目，Space 或 S 提交当前版本，X 暂停。"
-
     return CenterPanelViewModel(
         title="执行工作台",
         rows=rows,
         step_title="EXECUTION",
-        step_subtitle="中间显示题目队列；右侧展示当前题、运行统计和可用快捷键。",
-        footer_summary=footer,
+        step_subtitle=_queue_step_subtitle(state),
+        footer_summary=_queue_footer_summary(state),
         preferred_index=select_queue_current_index(state) or 0,
     )
 
@@ -346,9 +342,8 @@ def _queue_item_row_from_view(item: object, index: int) -> ListRow:
     label = str(read_value(item, "label", default="") or "").strip()
     title = str(read_value(item, "title", default="") or "").strip()
     status = localize_text(read_value(item, "status_badge", "status", default=""))
-    stage = localize_text(read_value(item, "stage_label", "stage", default=""))
     attempts = read_value(item, "attempt_count", default=0) or 0
-    parts = [part for part in (status, stage, f"尝试 {attempts}") if str(part).strip()]
+    parts = [part for part in (status, f"尝试 {attempts}") if str(part).strip()]
     prompt = f"{marker} {label} {title}".strip()
     if parts:
         prompt += "  |  " + " / ".join(str(part) for part in parts)
@@ -360,13 +355,40 @@ def _queue_item_row_from_task_item(item: TaskItem, current: bool, index: int) ->
     label = str(getattr(item.problem, "label", "") or "").strip()
     title = str(getattr(item.problem, "title", "") or "").strip()
     status = localize_text(getattr(item, "status", ""))
-    stage = localize_text(getattr(item, "current_stage_label", "") or getattr(item, "current_stage", ""))
     attempts = getattr(item, "attempt_count", 0) or 0
-    parts = [part for part in (status, stage, f"尝试 {attempts}") if str(part).strip()]
+    parts = [part for part in (status, f"尝试 {attempts}") if str(part).strip()]
     prompt = f"{marker} {label} {title}".strip()
     if parts:
         prompt += "  |  " + " / ".join(str(part) for part in parts)
     return ListRow(prompt, payload=item, row_id=f"queue-item:{index}")
+
+
+def _queue_step_subtitle(state) -> str:
+    if _queue_submit_available(state):
+        return "当前题等待提交；Space 或 S 提交当前版本。"
+    if _queue_lifecycle(state) == "ready":
+        return "队列已准备，按 Space 开始。"
+    return "选择题目查看状态；按 Space 继续队列。"
+
+
+def _queue_footer_summary(state) -> str:
+    if _queue_submit_available(state):
+        return "↑↓ 选择题目，Space/S 提交当前版本，X 暂停。"
+    if _queue_lifecycle(state) == "ready":
+        return "↑↓ 选择题目，Space 开始队列，X 暂停。"
+    return "↑↓ 选择题目，Space 继续队列，X 暂停。"
+
+
+def _queue_lifecycle(state) -> str:
+    live = str(getattr(getattr(state, "queue", None), "lifecycle", "") or "").strip()
+    if live and live != "idle":
+        return live
+    snapshot = select_queue_snapshot(state)
+    if snapshot is not None:
+        lifecycle = str(read_value(snapshot, "lifecycle", default="") or "").strip()
+        if lifecycle:
+            return lifecycle
+    return live
 
 
 def _queue_groups(state) -> list[QueueSetGroup]:

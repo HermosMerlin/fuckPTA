@@ -97,7 +97,7 @@ def make_task() -> TaskRun:
     return TaskRun.new(mode="single", title="Demo", items=items, preferences=UserPreferences())
 
 
-def make_queue_snapshot(current_index: int = 2) -> QueueSnapshot:
+def make_queue_snapshot(current_index: int = 2, lifecycle: str = "paused") -> QueueSnapshot:
     items = [
         QueueItemView(
             item_id="item-1",
@@ -148,7 +148,7 @@ def make_queue_snapshot(current_index: int = 2) -> QueueSnapshot:
     current_item = items[max(0, min(current_index, len(items) - 1))]
     return QueueSnapshot(
         task_id="task-1",
-        lifecycle="paused",
+        lifecycle=lifecycle,
         title="Snapshot Queue",
         summary=QueueSummary(total=3, accepted=1, failed=1, skipped=0, pending=1, running=0),
         current=CurrentRunState(
@@ -219,10 +219,12 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual([row.row_id for row in rows], ["queue-item:0", "queue-item:1", "queue-item:2"])
         self.assertIn("A Alpha", rows[0].prompt)
         self.assertIn("> C Gamma", rows[2].prompt)
+        self.assertNotIn("Generating", rows[2].prompt)
 
     def test_queue_right_panel_shows_summary_and_ai_preview(self) -> None:
         state = AppState()
         state.center_view = "queue"
+        state.queue.lifecycle = "paused"
         state.ui.health_snapshot = make_health_snapshot()
         state.queue.current_task = make_task()
         state.queue.current_task.current_index = 2
@@ -231,25 +233,42 @@ class PresenterTests(unittest.TestCase):
 
         panel = present_right_panel(state)
 
-        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-primary", "queue-action-pause"])
+        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-run"])
         self.assertEqual(panel.supplement_title, "快捷操作")
         self.assertIn("Space", panel.supplement_rows[0].prompt)
         self.assertIn("当前题目：C Gamma", panel.detail_body)
         self.assertIn("AI 生成片段", panel.detail_body)
         self.assertIn("return 42", panel.detail_body)
-        self.assertIn("通过：1", panel.status_body)
-        self.assertIn("未通过：1", panel.status_body)
+        self.assertIn("进度：1/3 通过", panel.status_body)
+        self.assertIn("1 未过", panel.status_body)
 
     def test_queue_right_panel_shows_submit_action_for_review_ready_item(self) -> None:
         state = AppState()
         state.center_view = "queue"
+        state.queue.lifecycle = "paused"
         state.queue.current_task = make_task()
         state.queue.current_task.current_index = 1
         state.queue.current_task.items[1].last_attempt_id = "attempt-ready"
 
         panel = present_right_panel(state)
 
-        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-primary", "queue-action-submit", "queue-action-pause"])
+        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-submit"])
+        center_panel = present_center_panel(state)
+        self.assertIn("提交当前版本", center_panel.footer_summary)
+
+    def test_queue_guidance_prefers_live_ready_lifecycle_over_stale_snapshot(self) -> None:
+        state = AppState()
+        state.center_view = "queue"
+        state.queue.lifecycle = "ready"
+        state.queue.current_task = make_task()
+        state.queue.snapshot = make_queue_snapshot(lifecycle="queued")
+
+        center_panel = present_center_panel(state)
+        right_panel = present_right_panel(state)
+
+        self.assertIn("Space 开始队列", center_panel.footer_summary)
+        self.assertEqual([row.row_id for row in right_panel.supplement_rows], ["queue-action-start"])
+        self.assertIn("队列：就绪", right_panel.status_body)
 
     def test_queue_right_panel_prefers_selected_task_item_over_stale_snapshot(self) -> None:
         state = AppState()
@@ -262,7 +281,7 @@ class PresenterTests(unittest.TestCase):
 
         self.assertIn("当前题目：C Gamma", panel.detail_body)
         self.assertNotIn("当前题目：B Problem 2", panel.detail_body)
-        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-primary", "queue-action-pause"])
+        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-run"])
 
     def test_right_panel_home_is_information_only(self) -> None:
         state = AppState()
@@ -280,8 +299,12 @@ class PresenterTests(unittest.TestCase):
         self.assertIn("Space 开始执行", present_hint(state))
 
         state.center_view = "queue"
+        state.queue.lifecycle = "paused"
+        self.assertIn("Space 继续队列", present_hint(state))
         self.assertIn("X 暂停", present_hint(state))
-        self.assertIn("选择题目", present_hint(state))
+
+        state.queue.lifecycle = "ready"
+        self.assertIn("Space 开始队列", present_hint(state))
 
         state.center_view = "preferences"
         self.assertIn("Enter 打开", present_hint(state))
@@ -296,6 +319,7 @@ class PresenterTests(unittest.TestCase):
         modal = present_modal(state)
 
         self.assertIn("PTA", present_status(state))
+        self.assertIn("模型", present_status(state))
         self.assertIn("gpt-x", present_status(state))
         self.assertIsNotNone(modal)
         self.assertEqual(modal.title, "Snapshot Title")

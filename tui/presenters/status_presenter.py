@@ -12,9 +12,9 @@ def present_status(state) -> str:
         pta = str(read_value(read_value(snapshot, "pta", default=None), "label", default=read_value(read_value(snapshot, "pta", default=None), "state", default="-")) or "-")
         api = str(read_value(read_value(snapshot, "api", default=None), "label", default=read_value(read_value(snapshot, "api", default=None), "state", default="-")) or "-")
         model = str(read_value(read_value(snapshot, "api", default=None), "model", default="-") or "-")
-        return f"PTA {localize_text(pta)}  |  API {localize_text(api)}  |  妯″瀷 {model}"
+        return f"PTA {localize_text(pta)}  |  API {localize_text(api)}  |  模型 {model}"
     return (
         f"PTA {localize_text(state.health.pta_label())}  |  "
         f"API {localize_text(state.health.api_label())}  |  "
-        f"妯″瀷 {state.health.model_name or '-'}"
+        f"模型 {state.health.model_name or '-'}"
     )

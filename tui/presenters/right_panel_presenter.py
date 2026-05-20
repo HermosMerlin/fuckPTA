@@ -30,11 +30,11 @@ def present_right_panel(state) -> RightPanelViewModel:
 
 def present_right_rows(state) -> list[ListRow]:
     if state.center_view == ScreenMode.QUEUE:
-        rows = [ListRow("Space 继续队列 / 提交当前题", row_id="queue-action-primary", disabled=True)]
         if _queue_submit_available(state):
-            rows.append(ListRow("S 提交当前版本", row_id="queue-action-submit", disabled=True))
-        rows.append(ListRow("X 暂停队列", row_id="queue-action-pause", disabled=True))
-        return rows
+            return [ListRow("Space/S 提交当前版本", row_id="queue-action-submit", disabled=True)]
+        if _queue_lifecycle(state) == "ready":
+            return [ListRow("Space 开始队列", row_id="queue-action-start", disabled=True)]
+        return [ListRow("Space 继续队列，X 暂停", row_id="queue-action-run", disabled=True)]
     return []
 
 
@@ -199,25 +199,39 @@ def _home_status_body(state, snapshot: object | None) -> str:
 def _queue_status_body(state, snapshot: object | None) -> str:
     queue_snapshot = select_queue_snapshot(state)
     summary = read_value(queue_snapshot, "summary", default=None) if queue_snapshot is not None else None
-    lifecycle = localize_text(read_value(queue_snapshot, "lifecycle", default=state.queue.lifecycle))
+    lifecycle = localize_text(_queue_lifecycle(state))
 
     lines = [f"队列：{lifecycle}"]
     if summary is not None:
-        lines.append(f"总题数：{read_value(summary, 'total', default=0)}")
-        lines.append(f"通过：{read_value(summary, 'accepted', default=0)}")
-        lines.append(f"未通过：{read_value(summary, 'failed', default=0)}")
-        lines.append(f"等待中：{read_value(summary, 'pending', default=0)}")
-        lines.append(f"运行中：{read_value(summary, 'running', default=0)}")
+        lines.append(
+            "进度："
+            f"{read_value(summary, 'accepted', default=0)}/{read_value(summary, 'total', default=0)} 通过"
+            f" | {read_value(summary, 'failed', default=0)} 未过"
+            f" | {read_value(summary, 'pending', default=0)} 等待"
+        )
     elif state.queue.current_task is not None:
         counts = state.queue.current_task.counts()
-        lines.append(f"总题数：{len(state.queue.current_task.items)}")
-        lines.append(f"通过：{counts['accepted']}")
-        lines.append(f"未通过：{counts['failed']}")
-        lines.append(f"等待中：{counts['pending']}")
-        lines.append(f"运行中：{counts['running']}")
+        lines.append(
+            "进度："
+            f"{counts['accepted']}/{len(state.queue.current_task.items)} 通过"
+            f" | {counts['failed']} 未过"
+            f" | {counts['pending']} 等待"
+        )
     if state.message:
         lines.append(f"提示：{localize_text(state.message)}")
     return _body(*lines)
+
+
+def _queue_lifecycle(state) -> str:
+    live = str(getattr(getattr(state, "queue", None), "lifecycle", "") or "").strip()
+    if live and live != "idle":
+        return live
+    snapshot = select_queue_snapshot(state)
+    if snapshot is not None:
+        lifecycle = str(read_value(snapshot, "lifecycle", default="") or "").strip()
+        if lifecycle:
+            return lifecycle
+    return live
 
 
 def _attempt_preview(state) -> str:

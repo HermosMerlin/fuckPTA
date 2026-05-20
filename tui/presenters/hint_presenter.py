@@ -5,7 +5,7 @@ from __future__ import annotations
 from domain.enums import ScreenMode
 from tui.presenters.modal_presenter import present_modal
 from tui.ui_text import is_startup_loading_screen, localize_text
-from tui.view_models import read_value, select_hint_snapshot
+from tui.view_models import read_value, select_hint_snapshot, select_queue_snapshot
 
 
 def present_hint(state) -> str:
@@ -35,7 +35,36 @@ def present_hint(state) -> str:
     if state.center_view == ScreenMode.PROBLEMS:
         return "兼容页：Esc 返回首页。"
     if state.center_view == ScreenMode.QUEUE:
-        return "↑↓ 选择题目，Space 继续/提交当前题，X 暂停，Esc 返回首页。"
+        if _queue_submit_available(state):
+            return "Space/S 提交当前版本，X 暂停，Esc 返回首页。"
+        if _queue_lifecycle(state) == "ready":
+            return "Space 开始队列，Esc 返回首页。"
+        return "Space 继续队列，X 暂停，Esc 返回首页。"
     if state.center_view == ScreenMode.ATTEMPTS:
         return "旧尝试页兼容模式，Esc 返回执行工作台。"
     return ""
+
+
+def _queue_submit_available(state) -> bool:
+    task = state.queue.current_task
+    if task is not None:
+        current_item = task.current_item()
+        return bool(current_item is not None and current_item.last_attempt_id and current_item.status == "review_ready")
+
+    snapshot = select_queue_snapshot(state)
+    current = read_value(snapshot, "current", default=None) if snapshot is not None else None
+    status = str(read_value(current, "status", default="") or "")
+    next_action = str(read_value(current, "next_action_label", default="") or "")
+    return status == "review_ready" or next_action == "submit_current"
+
+
+def _queue_lifecycle(state) -> str:
+    live = str(getattr(getattr(state, "queue", None), "lifecycle", "") or "").strip()
+    if live and live != "idle":
+        return live
+    snapshot = select_queue_snapshot(state)
+    if snapshot is not None:
+        lifecycle = str(read_value(snapshot, "lifecycle", default="") or "").strip()
+        if lifecycle:
+            return lifecycle
+    return live

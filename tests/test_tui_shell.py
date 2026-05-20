@@ -584,7 +584,7 @@ if TEXTUAL_AVAILABLE:
                 await pilot.pause()
                 app.state.center_view = "queue"
                 app._rebuild_all()
-                self.assertEqual([row.row_id for row in app.right_rows], ["queue-action-primary", "queue-action-pause"])
+                self.assertEqual([row.row_id for row in app.right_rows], ["queue-action-run"])
                 self.assertEqual(app.state.focus_region, "center")
 else:
     class AppShellTests(unittest.TestCase):
