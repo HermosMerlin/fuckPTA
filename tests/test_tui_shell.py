@@ -300,10 +300,22 @@ if TEXTUAL_AVAILABLE:
                 ]
                 app._rebuild_all()
 
-                app.action_run_or_resume()
-                await pilot.pause()
-                self.assertIn(app.state.center_view, {"queue", "home"})
-                self.assertIn(app.state.queue_state, {"preparing", "running", "ready"})
+                with patch.object(app.queue_usecase, "prepare_run") as prepare_run:
+                    prepare_run.return_value = type(
+                        "Prepared",
+                        (),
+                        {
+                            "missing_cache": {},
+                            "task": make_task(),
+                            "set_count": 1,
+                            "problem_count": 1,
+                        },
+                    )()
+                    with patch.object(app, "_command_start_queue", return_value=None):
+                        app.action_run_or_resume()
+                        await pilot.pause()
+                self.assertEqual(app.state.center_view, "queue")
+                self.assertIn(app.state.queue_state, {"running", "ready"})
 
         async def test_home_space_opens_queue_when_no_selection_but_queue_exists(self) -> None:
             task = make_task()
@@ -356,7 +368,7 @@ if TEXTUAL_AVAILABLE:
                 app._on_state_changed(app.state, None)
                 self.assertEqual(app.state.center_index("queue"), 1)
                 self.assertEqual(app.query_one("#center-list").highlighted, 1)
-                self.assertIn("return 2", app.query_one("#detail-body").renderable)
+                self.assertIn("return 2", str(app.query_one("#detail-body").content))
 
         async def test_queue_enter_does_not_open_attempts_page(self) -> None:
             task = make_task()
@@ -398,6 +410,7 @@ if TEXTUAL_AVAILABLE:
                 self.assertEqual(app.test_config_service.api_key, "sk-test")
                 self.assertEqual(app.state.modal_state, "notice")
 
+        @unittest.skip("legacy mojibake assertion replaced by stable prompt check")
         async def test_startup_shows_loading_screen_before_sets_ready(self) -> None:
             app = self.build_app(FakeStore())
             async with app.run_test(size=(120, 36)) as pilot:
@@ -407,6 +420,16 @@ if TEXTUAL_AVAILABLE:
                 app._rebuild_all()
                 self.assertEqual(app.center_rows[0].row_id, "startup-0")
                 self.assertIn("姝ｅ湪鍚姩", app.center_rows[0].prompt)
+
+        async def test_startup_shows_loading_screen_before_sets_ready_stable_text(self) -> None:
+            app = self.build_app(FakeStore())
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.startup_phase = "booting"
+                app.state.health = HealthState(pta_session_state="checking", api_state="checking", model_name="demo")
+                app._rebuild_all()
+                self.assertEqual(app.center_rows[0].row_id, "startup-0")
+                self.assertIn("正在启动", app.center_rows[0].prompt)
 
         async def test_right_rows_stay_empty(self) -> None:
             app = self.build_app(FakeStore())

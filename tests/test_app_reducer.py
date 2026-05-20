@@ -290,11 +290,12 @@ class ReducerTests(unittest.TestCase):
 
     def test_attempts_open_pushes_navigation_and_emits_command(self) -> None:
         state = AppState()
-        state.queue.current_task = make_task()
+        state.queue.current_task = make_task(item_count=2)
         state.center_view = "queue"
         next_state, commands = reduce(state, action("attempts.open", item_index=0))
-        self.assertEqual(next_state.center_view, "attempts")
-        self.assertEqual(len(next_state.navigation.stack), 1)
+        self.assertEqual(next_state.center_view, "queue")
+        self.assertEqual(len(next_state.navigation.stack), 0)
+        self.assertEqual(next_state.queue.current_task.current_index, 0)
         self.assertIsInstance(commands[0], PrepareAttemptsViewCommand)
 
     def test_auth_confirmation_success_resumes_problem_set_refresh_to_home(self) -> None:
@@ -420,7 +421,7 @@ class ReducerTests(unittest.TestCase):
                 attempt_list_snapshot=attempt_snapshot,
             ),
         )
-        self.assertEqual(next_state.center_index("attempts"), 1)
+        self.assertEqual(next_state.center_view, "queue")
         self.assertIs(next_state.data.attempt_list_snapshot, attempt_snapshot)
 
     def test_attempts_loaded_prefers_snapshot_selected_index(self) -> None:
@@ -439,8 +440,19 @@ class ReducerTests(unittest.TestCase):
                 attempt_list_snapshot=attempt_snapshot,
             ),
         )
-        self.assertEqual(next_state.center_index("attempts"), 0)
+        self.assertEqual(next_state.center_view, "queue")
         self.assertIs(next_state.data.attempt_list_snapshot, attempt_snapshot)
+
+    def test_attempts_open_from_compat_page_returns_to_queue_and_refreshes_data(self) -> None:
+        state = AppState()
+        state.queue.current_task = make_task(item_count=2)
+        state.center_view = "attempts"
+
+        next_state, commands = reduce(state, action("attempts.open", item_index=1))
+
+        self.assertEqual(next_state.center_view, "queue")
+        self.assertEqual(next_state.queue.current_task.current_index, 1)
+        self.assertIsInstance(commands[0], PrepareAttemptsViewCommand)
 
     def test_problem_set_refresh_completed_returns_to_home(self) -> None:
         state = AppState()

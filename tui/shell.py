@@ -57,7 +57,6 @@ from tui.ui_text import is_startup_loading_screen
 from tui.view_models import (
     ListRow,
     read_value,
-    select_attempt_current_index,
     select_health_snapshot,
     select_problem_set_cards,
     select_queue_group_current_index,
@@ -698,10 +697,6 @@ class AppShell(App[None]):
                 group_index = select_queue_group_current_index(self.state)
                 self.state.set_center_index(ScreenMode.QUEUE, group_index if group_index is not None else current_index)
             self._refresh_current_attempt_preview()
-        elif self.state.center_view == ScreenMode.ATTEMPTS:
-            current_index = select_attempt_current_index(self.state)
-            if current_index is not None:
-                self.state.set_center_index(ScreenMode.ATTEMPTS, current_index)
         if self.is_mounted:
             self._rebuild_all()
 
