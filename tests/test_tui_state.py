@@ -10,7 +10,7 @@ class AppStateTests(unittest.TestCase):
         state = AppState()
 
         state.focus_next_region()
-        self.assertEqual(state.focus_region, "right")
+        self.assertEqual(state.focus_region, "center")
         state.focus_previous_region()
         self.assertEqual(state.focus_region, "center")
 

@@ -16,6 +16,10 @@ class OnboardingStep:
 
 
 class ScreenMode:
+    HOME = "home"
+    API_CONFIG = "api_config"
+    PTA_LOGIN = "pta_login"
+    PREFERENCES = "preferences"
     SETS = "sets"
     PROBLEMS = "problems"
     REVIEW_SELECTION = "review_selection"
@@ -30,7 +34,7 @@ class FocusRegion:
     RIGHT = "right"
     MODAL = "modal"
 
-    ORDER = (CENTER, RIGHT)
+    ORDER = (CENTER,)
 
 
 class RightPanelMode:
@@ -43,6 +47,7 @@ class ModalState:
     START_RUN_CONFIRM = "start_run"
     TERMINATE_CONFIRM = "terminate"
     API_CONFIG_MODAL = "api_config"
+    PTA_LOGIN_CONFIRM_MODAL = "pta_login_confirm"
     PREFERENCES_MODAL = "preferences"
     EXECUTION_LOCKED = "execution-locked"
     NOTICE = "notice"

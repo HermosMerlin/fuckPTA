@@ -90,7 +90,7 @@ class NavigationEntry:
 
 @dataclass(slots=True)
 class NavigationState:
-    screen: str = ScreenMode.SETS
+    screen: str = ScreenMode.HOME
     focus_region: str = FocusRegion.CENTER
     current_problem_set_id: str = ""
     stack: list[NavigationEntry] = field(default_factory=list)
@@ -309,14 +309,10 @@ class AppState:
         self.focus_region = entry.focus_region
 
     def focus_next_region(self) -> None:
-        order = FocusRegion.ORDER
-        index = (order.index(self.focus_region) + 1) % len(order)
-        self.focus_region = order[index]
+        self.focus_region = FocusRegion.CENTER
 
     def focus_previous_region(self) -> None:
-        order = FocusRegion.ORDER
-        index = (order.index(self.focus_region) - 1) % len(order)
-        self.focus_region = order[index]
+        self.focus_region = FocusRegion.CENTER
 
     def selection_count(self) -> int:
         return len(self.selected_sets) + sum(len(items) for items in self.selected_problems_by_set.values())

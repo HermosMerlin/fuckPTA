@@ -22,7 +22,7 @@ from .commands import (
     StartQueueRunCommand,
     SubmitCurrentAttemptCommand,
 )
-from .state import AppState, HealthState, QUEUE_IDLE, QUEUE_PAUSED, QUEUE_PAUSE_REQUESTED, QUEUE_RUNNING
+from .state import AppState, HealthState, QUEUE_PAUSED, QUEUE_PAUSE_REQUESTED, QUEUE_RUNNING
 
 
 def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
@@ -32,8 +32,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "bootstrap.requested":
         next_state.startup_phase = "booting"
-        next_state.health.api_state = "checking"
-        next_state.health.pta_session_state = "checking"
         _sync_health_snapshot(
             next_state,
             api_state="checking",
@@ -60,25 +58,24 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
                 model_name=next_state.health.model_name,
                 pta_state=_snapshot_pta_state(next_state.health.pta_session_state),
                 pta_detail=next_state.health.pta_message,
-                runtime_state="ready" if _legacy_health_ready(next_state.health.api_state) and _legacy_health_ready(next_state.health.pta_session_state) else "blocked",
+                runtime_state="ready"
+                if _legacy_health_ready(next_state.health.api_state) and _legacy_health_ready(next_state.health.pta_session_state)
+                else "blocked",
                 runtime_detail=str(payload.get("message", next_state.message)),
             )
         next_state.message = str(payload.get("message", next_state.message))
         next_state.onboarding.active = bool(payload.get("onboarding_active", False))
         next_state.onboarding.step = str(payload.get("onboarding_step", next_state.onboarding.step))
-        next_state.center_view = (
-            ScreenMode.ONBOARDING if next_state.onboarding.active else next_state.center_view
-        )
-        if next_state.onboarding.active:
-            next_state.sync_onboarding_preferences()
-            next_state.focus_region = "center"
+        next_state.center_view = ScreenMode.HOME
+        next_state.focus_region = "center"
+        next_state.sync_onboarding_preferences()
         return next_state, commands
 
     if action.type == "bootstrap.refresh_sets_requested":
         commands.append(
             RefreshProblemSetsCommand(
                 group="problem_sets",
-                return_view=ScreenMode.SETS,
+                return_view=ScreenMode.HOME,
                 return_set_id=next_state.current_problem_set_id,
             )
         )
@@ -89,15 +86,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         return next_state, commands
 
     if action.type == "notice.show":
-        _open_notice(
-            next_state,
-            title=str(payload.get("title", "提示")),
-            body=str(payload["message"]),
-        )
+        _open_notice(next_state, title=str(payload.get("title", "提示")), body=str(payload["message"]))
         return next_state, commands
 
     if action.type == "focus.set":
-        next_state.focus_region = str(payload["focus_region"])
+        next_state.focus_region = str(payload.get("focus_region", "center"))
         return next_state, commands
 
     if action.type == "focus.next":
@@ -110,22 +103,76 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
 
     if action.type == "navigation.back":
         if next_state.modal_state is not None:
-            return reduce(next_state, Action(type="modal.close"))
+            return reduce(next_state, Action(type="modal.cancel"))
+        if next_state.center_view == ScreenMode.API_CONFIG:
+            _open_confirm(
+                next_state,
+                title="离开 API 配置？",
+                body="当前有未保存的 API 配置草稿。\n\nEnter 返回首页，Esc 继续编辑。",
+                confirm_action="navigation.back.confirmed",
+                modal_state=ModalState.API_CONFIG_MODAL,
+            )
+            return next_state, commands
+        if next_state.center_view == ScreenMode.PTA_LOGIN:
+            _open_confirm(
+                next_state,
+                title="离开 PTA 登录？",
+                body="当前登录浏览器可能仍在运行。\n\nEnter 返回首页，Esc 继续停留在登录页。",
+                confirm_action="navigation.back.confirmed",
+                modal_state=ModalState.PTA_LOGIN_CONFIRM_MODAL,
+            )
+            return next_state, commands
         entry = next_state.pop_navigation()
         if entry is not None:
             next_state.restore_navigation(entry)
-            next_state.focus_region = "center"
-        elif next_state.center_view == ScreenMode.REVIEW_SELECTION:
-            if next_state.current_problem_set_id:
-                next_state.center_view = ScreenMode.PROBLEMS
-            else:
-                next_state.center_view = ScreenMode.SETS
-            next_state.focus_region = "center"
-        elif next_state.center_view == ScreenMode.PROBLEMS:
-            next_state.center_view = ScreenMode.SETS
-            next_state.focus_region = "center"
-        elif next_state.center_view == ScreenMode.ONBOARDING and next_state.onboarding.active:
-            next_state.focus_region = "center"
+        else:
+            next_state.center_view = ScreenMode.HOME
+            next_state.current_problem_set_id = ""
+        next_state.focus_region = "center"
+        return next_state, commands
+
+    if action.type == "navigation.back.confirmed":
+        entry = next_state.pop_navigation()
+        if entry is not None:
+            next_state.restore_navigation(entry)
+        else:
+            next_state.center_view = ScreenMode.HOME
+            next_state.current_problem_set_id = ""
+        next_state.focus_region = "center"
+        return next_state, commands
+
+    if action.type == "navigation.open_home":
+        next_state.center_view = ScreenMode.HOME
+        next_state.focus_region = "center"
+        next_state.set_center_index(ScreenMode.HOME, int(payload.get("index", next_state.center_index(ScreenMode.HOME))))
+        return next_state, commands
+
+    if action.type == "navigation.open_api_config":
+        _open_page(next_state, ScreenMode.API_CONFIG, index=int(payload.get("index", 0)))
+        return next_state, commands
+
+    if action.type == "navigation.open_pta_login":
+        _open_page(next_state, ScreenMode.PTA_LOGIN, index=int(payload.get("index", 0)))
+        return next_state, commands
+
+    if action.type == "navigation.open_preferences":
+        _open_page(next_state, ScreenMode.PREFERENCES, index=int(payload.get("index", 0)))
+        next_state.sync_onboarding_preferences()
+        return next_state, commands
+
+    if action.type == "navigation.open_sets":
+        _open_page(next_state, ScreenMode.SETS, index=int(payload.get("index", next_state.center_index(ScreenMode.SETS))))
+        return next_state, commands
+
+    if action.type == "navigation.open_queue":
+        if next_state.queue.current_task is None:
+            next_state.message = "当前没有可恢复的队列。"
+            return next_state, commands
+        _open_page(
+            next_state,
+            ScreenMode.QUEUE,
+            index=int(payload.get("index", next_state.queue.current_task.current_index)),
+        )
         return next_state, commands
 
     if action.type == "navigation.open_set":
@@ -194,10 +241,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if current_problem_set_id not in available_ids:
             current_problem_set_id = next_state.data.problem_sets[0].problem_set_id if next_state.data.problem_sets else ""
         next_state.current_problem_set_id = current_problem_set_id
-        next_state.center_view = str(payload.get("return_view", ScreenMode.SETS))
+        next_state.center_view = str(payload.get("return_view", ScreenMode.HOME))
         if next_state.center_view == ScreenMode.ONBOARDING:
-            next_state.center_view = ScreenMode.SETS
+            next_state.center_view = ScreenMode.HOME
         next_state.set_center_index(next_state.center_view, 0)
+        next_state.focus_region = "center"
         next_state.message = str(payload.get("message", "题集已刷新。"))
         return next_state, commands
 
@@ -214,11 +262,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.errors.refresh_error = error
         next_state.errors.last_user_visible_error = error
         next_state.message = f"刷新失败：{error}"
-        _open_notice(
-            next_state,
-            title="题集刷新失败",
-            body=f"刷新题集失败。\n\n{error}",
-        )
+        _open_notice(next_state, title="题集刷新失败", body=error)
         return next_state, commands
 
     if action.type == "problem_set.load.completed":
@@ -280,18 +324,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "selection.toggle_problem":
         set_id = str(payload["set_id"])
         problem_id = str(payload["problem_id"])
-        if set_id in next_state.selected_sets:
-            next_state.selected_sets.discard(set_id)
-            existing = {problem.problem_id for problem in next_state.data.problem_cache.get(set_id, [])}
-            selected = existing - {problem_id}
-            if selected:
-                next_state.selected_problems_by_set[set_id] = selected
-            else:
-                next_state.selected_problems_by_set.pop(set_id, None)
-            _sync_problem_set_card_selection(next_state)
-            _sync_problem_card_selection(next_state, set_id)
-            return next_state, commands
-
         selected = set(next_state.selected_problems_by_set.get(set_id, set()))
         if problem_id in selected:
             selected.discard(problem_id)
@@ -308,18 +340,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "selection.remove_pending":
         set_id = str(payload["set_id"])
         problem_id = str(payload["problem_id"])
-        if set_id in next_state.selected_sets:
-            next_state.selected_sets.discard(set_id)
-            visible = next_state.data.problem_cache.get(set_id, [])
-            remaining = {problem.problem_id for problem in visible if problem.problem_id != problem_id}
-            if remaining:
-                next_state.selected_problems_by_set[set_id] = remaining
-            else:
-                next_state.selected_problems_by_set.pop(set_id, None)
-            _sync_problem_set_card_selection(next_state)
-            _sync_problem_card_selection(next_state, set_id)
-            return next_state, commands
-
         selected = set(next_state.selected_problems_by_set.get(set_id, set()))
         selected.discard(problem_id)
         if selected:
@@ -328,10 +348,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.selected_problems_by_set.pop(set_id, None)
         _sync_problem_set_card_selection(next_state)
         _sync_problem_card_selection(next_state, set_id)
-        if next_state.center_view == ScreenMode.REVIEW_SELECTION and next_state.selection_count() == 0:
-            next_state.center_view = ScreenMode.SETS
-            next_state.focus_region = "center"
-            next_state.message = "选择已清空，已返回题集页。"
         return next_state, commands
 
     if action.type == "selection.clear":
@@ -340,36 +356,19 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         _sync_problem_set_card_selection(next_state)
         for set_id in list(next_state.data.problem_cards_by_set):
             _sync_problem_card_selection(next_state, set_id)
-        if next_state.center_view == ScreenMode.REVIEW_SELECTION:
-            next_state.center_view = ScreenMode.SETS
-            next_state.focus_region = "center"
-            next_state.message = "已清空选择，已返回题集页。"
         return next_state, commands
 
     if action.type == "ui.toggle_right_panel":
-        if next_state.center_view not in {ScreenMode.SETS, ScreenMode.PROBLEMS, ScreenMode.REVIEW_SELECTION}:
-            return next_state, commands
-        next_state.right_panel_mode = (
-            "summary" if next_state.right_panel_mode == "task_list" else "task_list"
-        )
         return next_state, commands
 
     if action.type == "onboarding.open_api_config":
-        next_state.sync_onboarding_preferences()
-        next_state.modal_state = ModalState.API_CONFIG_MODAL
-        next_state.ui.modal_payload = {
-            "source": "onboarding",
-            "step": OnboardingStep.API_CONFIG,
-        }
-        next_state.focus_region = "modal"
-        return next_state, commands
+        return reduce(next_state, Action(type="navigation.open_api_config"))
+
+    if action.type == "auth.login_prompt.open":
+        return reduce(next_state, Action(type="navigation.open_pta_login"))
 
     if action.type == "preferences.open":
-        next_state.sync_onboarding_preferences()
-        next_state.modal_state = ModalState.PREFERENCES_MODAL
-        next_state.ui.modal_payload = {"source": "preferences"}
-        next_state.focus_region = "modal"
-        return next_state, commands
+        return reduce(next_state, Action(type="navigation.open_preferences"))
 
     if action.type == "onboarding.api_key_input.changed":
         next_state.onboarding.api_key_input = str(payload.get("value", ""))
@@ -419,29 +418,18 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.message = result.message
         if result.configured:
             next_state.onboarding.api_key_input = ""
-            next_state.ui.notice_content = ""
-            if next_state.onboarding.step == OnboardingStep.API_CONFIG:
-                next_state.onboarding.active = True
-                next_state.onboarding.step = OnboardingStep.PTA_LOGIN
-                next_state.center_view = ScreenMode.ONBOARDING
-                next_state.onboarding.last_auth_error_kind = ""
-                next_state.onboarding.last_auth_message = ""
-                next_state.message = "API 配置已保存，请继续完成 PTA 登录。"
-                _open_notice(
-                    next_state,
-                    title="API 配置已保存",
-                    body="API 配置已保存，请继续完成 PTA 登录。",
-                )
-            else:
-                next_state.modal_state = ModalState.NONE
-                next_state.ui.modal_payload = {}
-                _open_notice(
-                    next_state,
-                    title="API 配置已保存",
-                    body=result.message,
-                )
+            next_state.onboarding.active = _effective_pta_state(next_state) != "ready"
+            next_state.onboarding.step = OnboardingStep.PTA_LOGIN if next_state.onboarding.active else OnboardingStep.DONE
+            next_state.onboarding.last_auth_error_kind = ""
+            next_state.onboarding.last_auth_message = ""
         else:
-            next_state.ui.notice_content = result.message
+            next_state.onboarding.active = True
+            next_state.onboarding.step = OnboardingStep.API_CONFIG
+        _open_notice(
+            next_state,
+            title="API 配置已保存" if result.configured else "API 配置未完成",
+            body=result.message,
+        )
         return next_state, commands
 
     if action.type == "preferences.save.requested":
@@ -459,70 +447,55 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         return next_state, commands
 
     if action.type == "preferences.save.completed":
-        result = payload.get("result")
-        if result is not None:
-            next_state.preferences = result.preferences
-            next_state.sync_onboarding_preferences()
-            next_state.message = str(result.message)
-            next_state.modal_state = ModalState.NONE
-            next_state.ui.modal_payload = {}
-            _open_notice(
-                next_state,
-                title="偏好设置已保存",
-                body=str(result.message),
-            )
-        else:
-            next_state.message = str(payload["message"])
+        result = payload["result"]
+        next_state.preferences = result.preferences
+        next_state.sync_onboarding_preferences()
+        next_state.message = result.message
+        next_state.center_view = ScreenMode.PREFERENCES
+        _open_notice(
+            next_state,
+            title="偏好设置已保存",
+            body=result.message,
+        )
         return next_state, commands
 
     if action.type == "auth.open_manual_login.requested":
-        resume_action = str(payload.get("resume_action", "refresh_problem_sets")) or None
-        next_state.onboarding.pending_auth_action = resume_action
-        next_state.onboarding.last_auth_error_kind = ""
-        next_state.onboarding.last_auth_message = ""
-        next_state.health.pta_session_state = "logging_in"
-        _sync_health_snapshot(
-            next_state,
-            pta_state="logging_in",
-            pta_detail="正在打开 PTA 登录浏览器。",
-            runtime_state="booting" if _effective_api_state(next_state) == "ready" else "blocked",
-            runtime_detail="正在等待手动完成 PTA 登录。",
-        )
         commands.append(
-            OpenManualLoginBrowserCommand(group="auth", resume_action=resume_action)
+            OpenManualLoginBrowserCommand(
+                group="auth",
+                resume_action=str(payload.get("resume_action", next_state.onboarding.pending_auth_action or "")) or None,
+            )
         )
         return next_state, commands
 
     if action.type == "auth.open_manual_login.completed":
         result = payload["result"]
         next_state.onboarding.auth_result = result
+        next_state.onboarding.pending_auth_action = result.resume_action or next_state.onboarding.pending_auth_action
         next_state.health.pta_session_state = result.session_state
         next_state.health.pta_message = result.message
+        auth_state = str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state)
         _sync_health_snapshot(
             next_state,
-            pta_state=str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state),
+            pta_state=auth_state,
             pta_detail=result.message,
             browser_state=str(getattr(result, "browser_state", "")) or None,
             browser_detail=str(getattr(result, "browser_label", "")) or None,
-            runtime_state="ready" if _effective_api_state(next_state) == "ready" and (str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state)) == "ready" else ("booting" if (str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state)) == "logging_in" else "blocked"),
+            runtime_state="ready"
+            if _effective_api_state(next_state) == "ready" and auth_state == "ready"
+            else ("booting" if auth_state == "logging_in" else "blocked"),
             runtime_detail=result.message,
         )
         next_state.message = result.message
         next_state.onboarding.step = OnboardingStep.PTA_LOGIN
         next_state.onboarding.active = True
-        next_state.center_view = ScreenMode.ONBOARDING
+        next_state.center_view = ScreenMode.PTA_LOGIN
         next_state.onboarding.last_auth_error_kind = result.error_kind
         next_state.onboarding.last_auth_message = result.message
         if result.success:
-            next_state.modal_state = ModalState.NONE
-            next_state.ui.modal_payload = {}
-            next_state.focus_region = "center"
+            _open_notice(next_state, title="浏览器已打开", body=result.message)
         else:
-            _open_notice(
-                next_state,
-                title=_auth_notice_title(result.error_kind),
-                body=_auth_notice_body(result.error_kind, result.message),
-            )
+            _open_notice(next_state, title=_auth_notice_title(result.error_kind), body=_auth_notice_body(result.error_kind, result.message))
         return next_state, commands
 
     if action.type == "auth.confirm_manual_login.requested":
@@ -537,6 +510,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "auth.confirm_manual_login.completed":
         result = payload["result"]
         next_state.onboarding.auth_result = result
+        next_state.onboarding.pending_auth_action = result.resume_action or next_state.onboarding.pending_auth_action
         next_state.health.pta_session_state = result.session_state
         next_state.health.pta_message = result.message
         auth_state = str(getattr(result, "state", "")) or _snapshot_pta_state(result.session_state)
@@ -546,69 +520,75 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             pta_detail=result.message,
             browser_state=str(getattr(result, "browser_state", "")) or None,
             browser_detail=str(getattr(result, "browser_label", "")) or None,
-            runtime_state="ready" if _effective_api_state(next_state) == "ready" and auth_state == "ready" else ("booting" if auth_state == "logging_in" else "blocked"),
+            runtime_state="ready"
+            if _effective_api_state(next_state) == "ready" and auth_state == "ready"
+            else ("booting" if auth_state == "logging_in" else "blocked"),
             runtime_detail=result.message,
         )
         next_state.message = result.message
         next_state.onboarding.last_auth_error_kind = result.error_kind
         next_state.onboarding.last_auth_message = result.message
-        if result.success and _effective_api_state(next_state) == "ready":
-            next_state.onboarding.active = False
-            next_state.onboarding.step = OnboardingStep.DONE
-            next_state.center_view = ScreenMode.SETS
-            next_state.startup_phase = "ready"
+        if result.success:
+            next_state.onboarding.active = True
+            next_state.onboarding.step = OnboardingStep.PTA_LOGIN
+            next_state.center_view = ScreenMode.PTA_LOGIN
             next_state.focus_region = "center"
-            next_state.modal_state = ModalState.NONE
-            next_state.ui.modal_payload = {}
-            next_state.health.pta_message = "PTA 登录已确认，正在刷新题集。"
-            next_state.message = next_state.health.pta_message
-            next_state.onboarding.last_auth_error_kind = ""
-            next_state.onboarding.last_auth_message = ""
-            next_state.onboarding.auth_result = result
-            if result.resume_action == "refresh_problem_sets":
-                commands.append(
-                    RefreshProblemSetsCommand(
-                        group="problem_sets",
-                        return_view=ScreenMode.SETS,
-                        return_set_id=next_state.current_problem_set_id,
-                    )
-                )
+            body = "登录态已确认。\n\n按 Enter 返回首页。"
+            if (result.resume_action or next_state.onboarding.pending_auth_action or "") == "refresh_problem_sets":
+                body = "登录态已确认。\n\n按 Enter 返回首页并刷新题集。"
+            _open_notice(
+                next_state,
+                title="PTA 登录已确认",
+                body=body,
+                confirm_action="auth.login.success.acknowledged",
+                confirm_payload={"resume_action": result.resume_action or next_state.onboarding.pending_auth_action or ""},
+            )
         else:
             next_state.onboarding.active = True
             next_state.onboarding.step = OnboardingStep.PTA_LOGIN
-            next_state.center_view = ScreenMode.ONBOARDING
-            _open_notice(
-                next_state,
-                title=_auth_notice_title(result.error_kind),
-                body=_auth_notice_body(result.error_kind, result.message),
+            next_state.center_view = ScreenMode.PTA_LOGIN
+            _open_notice(next_state, title=_auth_notice_title(result.error_kind), body=_auth_notice_body(result.error_kind, result.message))
+        return next_state, commands
+
+    if action.type == "auth.login.success.acknowledged":
+        resume_action = str(payload.get("resume_action", next_state.onboarding.pending_auth_action or "")) or None
+        next_state.onboarding.active = False
+        next_state.onboarding.step = OnboardingStep.DONE
+        next_state.center_view = ScreenMode.HOME
+        next_state.startup_phase = "ready"
+        next_state.focus_region = "center"
+        next_state.onboarding.last_auth_error_kind = ""
+        next_state.onboarding.last_auth_message = ""
+        next_state.onboarding.pending_auth_action = None
+        next_state.message = "PTA 登录已确认，正在刷新题集。" if resume_action == "refresh_problem_sets" else "PTA 登录已确认。"
+        if resume_action == "refresh_problem_sets":
+            commands.append(
+                RefreshProblemSetsCommand(
+                    group="problem_sets",
+                    return_view=ScreenMode.HOME,
+                    return_set_id=next_state.current_problem_set_id,
+                )
             )
         return next_state, commands
 
     if action.type == "run.requested":
         if next_state.selection_count() == 0:
-            next_state.message = "请先选择题集或题目。"
+            next_state.message = "请先选择题目。"
             return next_state, commands
-        if _effective_api_state(next_state) != "ready" or _effective_pta_state(next_state) != "ready":
-            next_state.modal_state = ModalState.EXECUTION_LOCKED
-            next_state.ui.notice_content = "只有 API 和 PTA 都就绪后，才能执行队列。"
-            next_state.focus_region = "modal"
-            return next_state, commands
-        if next_state.center_view != ScreenMode.REVIEW_SELECTION:
-            next_state.push_navigation()
-        next_state.center_view = ScreenMode.REVIEW_SELECTION
-        next_state.set_center_index(ScreenMode.REVIEW_SELECTION, 0)
-        next_state.focus_region = "center"
-        next_state.message = "请先确认选择范围，再准备队列。"
-        return next_state, commands
-
-    if action.type == "run.confirmed":
-        next_state.modal_state = ModalState.NONE
-        next_state.ui.modal_payload = {}
+        if _effective_api_state(next_state) != "ready":
+            next_state.message = "请先完成 API 配置。"
+            return reduce(next_state, Action(type="navigation.open_api_config"))
+        if _effective_pta_state(next_state) != "ready":
+            next_state.message = "请先完成 PTA 登录。"
+            return reduce(next_state, Action(type="navigation.open_pta_login"))
         next_state.queue.auto_start_when_prepared = True
         next_state.queue_state = QueueLifecycle.PREPARING
         next_state.focus_region = "center"
         commands.append(PrepareRunCommand(group="queue"))
         return next_state, commands
+
+    if action.type == "run.confirmed":
+        return reduce(next_state, Action(type="run.requested"))
 
     if action.type == "run.prepare.failed":
         next_state.queue_state = QueueLifecycle.IDLE
@@ -636,12 +616,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             next_state.queue.auto_start_when_prepared = False
             next_state.queue_state = QUEUE_RUNNING
             next_state.queue.worker_active = True
-            commands.append(
-                StartQueueRunCommand(
-                    group="queue",
-                    concurrency=max(1, task.preferences.queue_concurrency),
-                )
-            )
+            commands.append(StartQueueRunCommand(group="queue", concurrency=max(1, task.preferences.queue_concurrency)))
         return next_state, commands
 
     if action.type == "queue.start.requested":
@@ -651,12 +626,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.queue_state = QUEUE_RUNNING
         next_state.queue.worker_active = True
         next_state.queue.pause_requested = False
-        commands.append(
-            StartQueueRunCommand(
-                group="queue",
-                concurrency=max(1, next_state.queue.current_task.preferences.queue_concurrency),
-            )
-        )
+        commands.append(StartQueueRunCommand(group="queue", concurrency=max(1, next_state.queue.current_task.preferences.queue_concurrency)))
         return next_state, commands
 
     if action.type == "queue.pause.requested":
@@ -678,7 +648,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             "completed": QueueLifecycle.COMPLETED,
             "cancelled": QueueLifecycle.CANCELLED,
             "failed": QueueLifecycle.FAILED,
-        }.get(task.status, QUEUE_RUNNING)
+        }.get(task.status, QueueLifecycle.RUNNING)
         next_state.center_view = ScreenMode.QUEUE
         next_state.set_center_index(ScreenMode.QUEUE, task.current_index)
         next_state.focus_region = "center"
@@ -718,19 +688,14 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.focus_region = "center"
         next_state.data.attempts_for_current_item = []
         next_state.data.attempt_list_snapshot = None
-        commands.append(
-            PrepareAttemptsViewCommand(group="queue", task_id=task.task_id, item_id=item.item_id)
-        )
+        commands.append(PrepareAttemptsViewCommand(group="queue", task_id=task.task_id, item_id=item.item_id))
         return next_state, commands
 
     if action.type == "attempts.loaded":
         next_state.data.attempts_for_current_item = list(payload["attempts"])
         next_state.data.attempt_list_snapshot = payload.get("attempt_list_snapshot")
         if next_state.data.attempts_for_current_item:
-            next_state.set_center_index(
-                ScreenMode.ATTEMPTS,
-                len(next_state.data.attempts_for_current_item) - 1,
-            )
+            next_state.set_center_index(ScreenMode.ATTEMPTS, len(next_state.data.attempts_for_current_item) - 1)
         else:
             next_state.set_center_index(ScreenMode.ATTEMPTS, 0)
         next_state.message = str(payload.get("message", next_state.message))
@@ -740,26 +705,92 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.ui.attempt_detail_mode = str(payload["mode"])
         return next_state, commands
 
+    if action.type == "modal.confirm":
+        follow_up = str(next_state.ui.modal_payload.get("confirm_action", "") or "").strip()
+        follow_up_payload = next_state.ui.modal_payload.get("confirm_payload", {}) or {}
+        _close_modal(next_state)
+        if follow_up:
+            follow_up_kwargs = {key: value for key, value in dict(follow_up_payload).items() if key != "resume_action"}
+            return reduce(next_state, Action(type=follow_up, **follow_up_kwargs))
+        return next_state, commands
+
+    if action.type == "modal.cancel":
+        follow_up = str(next_state.ui.modal_payload.get("cancel_action", "") or "").strip()
+        follow_up_payload = next_state.ui.modal_payload.get("cancel_payload", {}) or {}
+        _close_modal(next_state)
+        if follow_up:
+            follow_up_kwargs = {key: value for key, value in dict(follow_up_payload).items() if key != "resume_action"}
+            return reduce(next_state, Action(type=follow_up, **follow_up_kwargs))
+        return next_state, commands
+
     if action.type == "modal.close":
-        next_state.modal_state = ModalState.NONE
-        next_state.ui.modal_payload = {}
-        next_state.ui.notice_content = ""
-        next_state.focus_region = "center"
+        _close_modal(next_state)
         return next_state, commands
 
     return next_state, commands
 
 
-def _open_notice(state: AppState, *, title: str, body: str) -> None:
+def _open_page(state: AppState, page: str, *, index: int = 0) -> None:
+    if state.center_view != page:
+        state.push_navigation()
+    state.center_view = page
+    state.focus_region = "center"
+    state.set_center_index(page, index)
+
+
+def _open_notice(
+    state: AppState,
+    *,
+    title: str,
+    body: str,
+    confirm_action: str = "",
+    confirm_payload: dict[str, object] | None = None,
+) -> None:
     state.ui.notice_content = body
-    state.ui.modal_payload = {"title": title, "body": body}
+    state.ui.modal_payload = {
+        "title": title,
+        "body": body,
+        "confirm_action": confirm_action,
+        "confirm_payload": dict(confirm_payload or {}),
+    }
     state.modal_state = ModalState.NOTICE
     state.focus_region = "modal"
 
 
+def _open_confirm(
+    state: AppState,
+    *,
+    title: str,
+    body: str,
+    confirm_action: str,
+    modal_state: str,
+    confirm_payload: dict[str, object] | None = None,
+    cancel_action: str = "",
+    cancel_payload: dict[str, object] | None = None,
+) -> None:
+    state.ui.notice_content = body
+    state.ui.modal_payload = {
+        "title": title,
+        "body": body,
+        "confirm_action": confirm_action,
+        "confirm_payload": dict(confirm_payload or {}),
+        "cancel_action": cancel_action,
+        "cancel_payload": dict(cancel_payload or {}),
+    }
+    state.modal_state = modal_state
+    state.focus_region = "modal"
+
+
+def _close_modal(state: AppState) -> None:
+    state.modal_state = ModalState.NONE
+    state.ui.modal_payload = {}
+    state.ui.notice_content = ""
+    state.focus_region = "center"
+
+
 def _draft_solver_profile(state: AppState, raw_value: object | None = None) -> str:
     candidate = raw_value if raw_value is not None else state.onboarding.solver_profile_input
-    return (str(candidate or state.preferences.solver_profile).strip() or "focused")
+    return str(candidate or state.preferences.solver_profile).strip() or "focused"
 
 
 def _draft_queue_concurrency(state: AppState, raw_value: object | None = None) -> int:
@@ -774,6 +805,9 @@ def _auth_notice_title(error_kind: str) -> str:
     return {
         "browser_launch_failed": "登录浏览器打开失败",
         "login_incomplete": "登录尚未完成",
+        "browser_page_unavailable": "登录页面不可用",
+        "page_unavailable": "登录页面不可用",
+        "session_confirm_failed": "登录确认失败",
         "session_unreadable": "会话无法读取",
         "auth_probe_failed": "登录验证失败",
     }.get(error_kind, "PTA 登录")
@@ -783,7 +817,10 @@ def _auth_notice_body(error_kind: str, message: str) -> str:
     prefix = {
         "browser_launch_failed": "无法打开用于 PTA 手动登录的浏览器。",
         "login_incomplete": "浏览器中的 PTA 登录尚未完成。",
-        "session_unreadable": "登录后仍无法读取 PTA 会话。",
+        "browser_page_unavailable": "登录浏览器已关闭或页面已失效。",
+        "page_unavailable": "浏览器中的登录页面不可用。",
+        "session_confirm_failed": "浏览器登录后，PTA 会话确认失败。",
+        "session_unreadable": "登录后仍然无法读取 PTA 会话。",
         "auth_probe_failed": "浏览器登录完成后，PTA 登录验证失败。",
     }.get(error_kind, "PTA 登录需要处理。")
     if message:
@@ -831,11 +868,7 @@ def _sync_health_snapshot(
                 label=_pta_label(_snapshot_pta_state(state.health.pta_session_state)),
                 detail=state.health.pta_message,
             ),
-            browser=BrowserHealth(
-                state="unavailable",
-                label=_browser_label("unavailable"),
-                detail="",
-            ),
+            browser=BrowserHealth(state="unavailable", label=_browser_label("unavailable"), detail=""),
             runtime=RuntimeHealth(
                 state=_runtime_state(_snapshot_api_state(state.health.api_state), _snapshot_pta_state(state.health.pta_session_state)),
                 label=_runtime_label(_runtime_state(_snapshot_api_state(state.health.api_state), _snapshot_pta_state(state.health.pta_session_state))),
@@ -896,33 +929,19 @@ def _legacy_health_ready(state: str) -> bool:
 
 
 def _snapshot_api_state(state: str) -> str:
-    return {
-        "readable": "ready",
-        "unreadable": "failed",
-    }.get(state, state)
+    return {"readable": "ready", "unreadable": "failed"}.get(state, state)
 
 
 def _snapshot_pta_state(state: str) -> str:
-    return {
-        "readable": "ready",
-        "empty": "expired",
-        "unreadable": "failed",
-    }.get(state, state)
+    return {"readable": "ready", "empty": "expired", "unreadable": "failed"}.get(state, state)
 
 
 def _legacy_api_state(state: str) -> str:
-    return {
-        "ready": "readable",
-        "failed": "unreadable",
-    }.get(state, state)
+    return {"ready": "readable", "failed": "unreadable"}.get(state, state)
 
 
 def _legacy_pta_state(state: str) -> str:
-    return {
-        "ready": "readable",
-        "expired": "empty",
-        "failed": "unreadable",
-    }.get(state, state)
+    return {"ready": "readable", "expired": "empty", "failed": "unreadable"}.get(state, state)
 
 
 def _runtime_state(api_state: str, pta_state: str) -> str:

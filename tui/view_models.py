@@ -32,6 +32,7 @@ class CenterPanelViewModel:
     step_subtitle: str = ""
     footer_summary: str = ""
     is_loading_screen: bool = False
+    preferred_index: int = 0
 
 
 @dataclass(slots=True)
@@ -40,6 +41,8 @@ class RightPanelViewModel:
     detail_body: str
     supplement_title: str
     supplement_rows: list[ListRow] = field(default_factory=list)
+    status_title: str = ""
+    status_body: str = ""
 
 
 @dataclass(slots=True)

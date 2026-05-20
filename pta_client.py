@@ -27,6 +27,7 @@ from pta_models import (
     ProblemTableSnapshot,
     ProblemTypePageSnapshot,
     ProblemTypeOption,
+    ManualLoginOutcome,
     SubmissionResultSnapshot,
     dataclass_to_dict,
     now_iso,
@@ -127,13 +128,10 @@ class PTAClient:
         return False
 
     def interactive_login_and_save_session(self) -> bool:
-        plan = BrowserLaunchPlan(
-            name="manual-login",
-            channel=(config.BROWSER_CHANNEL or "").strip(),
-            headless=False,
-            reason="手动登录",
-        )
-        self._open_manual_login_browser(plan)
+        outcome = self.begin_manual_login()
+        if not outcome.success:
+            print(f"[!] {outcome.message}")
+            return False
 
         while True:
             confirm = input("继续校验登录态：").strip().lower()
@@ -141,33 +139,14 @@ class PTAClient:
                 print("[*] 已取消手动登录。")
                 return False
 
-            if not self._has_live_page():
-                print("[!] 登录浏览器窗口已关闭，正在重新打开。")
-                self._open_manual_login_browser(plan)
-                continue
-
-            try:
-                report = self._evaluate_session(plan, "")
-            except Exception as exc:
-                print(f"[!] 登录校验过程异常：{exc}")
-                print("[*] 将重新打开手动登录窗口，请重新完成登录后再继续。")
-                self._open_manual_login_browser(plan)
-                continue
-
-            self.last_auth_report = report
-            self.diagnostics.write_json("auth_debug.json", report)
-
-            if report.session_ok:
-                session_state = self.context.storage_state()
-                config.save_pta_session(session_state)
-                print("[*] 已保存加密 PTA 会话，后续运行会优先复用。")
-                self._attempt_background_handoff(session_state, plan)
+            outcome = self.complete_manual_login()
+            if outcome.success:
+                print("[*] 已确认当前 PTA 登录态。")
                 return True
 
-            print(f"[!] 当前仍未获得有效登录态：{report.failure_reason or '未知原因'}")
-            print("[*] 请在浏览器中继续完成登录后，再回到终端按回车重试。")
+            print(f"[!] {outcome.message}")
 
-    def begin_manual_login(self) -> None:
+    def begin_manual_login(self) -> ManualLoginOutcome:
         plan = BrowserLaunchPlan(
             name="manual-login",
             channel=(config.BROWSER_CHANNEL or "").strip(),
@@ -175,35 +154,121 @@ class PTAClient:
             reason="manual login",
         )
         self.manual_login_plan = plan
-        self._open_manual_login_browser(plan)
+        try:
+            self._open_manual_login_browser(plan)
+        except Exception as exc:
+            browser_state, browser_label = self._browser_status()
+            return ManualLoginOutcome(
+                success=False,
+                state="failed",
+                message=f"打开登录浏览器失败：{exc}",
+                error_kind="browser_launch_failed",
+                browser_state=browser_state,
+                browser_label=browser_label,
+                next_action="open_login",
+                interrupts_workflow=True,
+                can_resume_client=False,
+            )
 
-    def complete_manual_login(self) -> bool:
+        browser_state, browser_label = self._browser_status()
+        return ManualLoginOutcome(
+            success=True,
+            state="logging_in",
+            message="浏览器已打开，请在浏览器中完成登录后按 Enter 重新确认。",
+            browser_state=browser_state,
+            browser_label=browser_label,
+            next_action="confirm_login",
+            interrupts_workflow=True,
+            can_resume_client=False,
+        )
+
+    def complete_manual_login(self) -> ManualLoginOutcome:
         plan = self.manual_login_plan
         if plan is None:
-            self.begin_manual_login()
+            outcome = self.begin_manual_login()
+            if not outcome.success:
+                return outcome
             plan = self.manual_login_plan
 
         if not self._has_live_page():
-            self._open_manual_login_browser(plan)
-            return False
+            try:
+                self._open_manual_login_browser(plan)
+            except Exception as exc:
+                browser_state, browser_label = self._browser_status()
+                return ManualLoginOutcome(
+                    success=False,
+                    state="failed",
+                    message=f"登录浏览器已关闭，且重新打开失败：{exc}",
+                    error_kind="browser_launch_failed",
+                    browser_state=browser_state,
+                    browser_label=browser_label,
+                    next_action="confirm_login",
+                    interrupts_workflow=True,
+                    can_resume_client=False,
+                )
+            browser_state, browser_label = self._browser_status()
+            return ManualLoginOutcome(
+                success=False,
+                state="logging_in",
+                message="登录浏览器已关闭，已重新打开，请完成登录后再按 Enter 确认。",
+                error_kind="browser_page_unavailable",
+                browser_state=browser_state,
+                browser_label=browser_label,
+                next_action="confirm_login",
+                interrupts_workflow=True,
+                can_resume_client=False,
+            )
 
         try:
             report = self._evaluate_session(plan, "")
-        except Exception:
-            self._open_manual_login_browser(plan)
-            return False
+        except Exception as exc:
+            browser_state, browser_label = self._browser_status()
+            return ManualLoginOutcome(
+                success=False,
+                state="failed",
+                message=f"登录确认失败：{exc}",
+                error_kind="session_confirm_failed",
+                browser_state=browser_state,
+                browser_label=browser_label,
+                next_action="confirm_login",
+                interrupts_workflow=True,
+                can_resume_client=False,
+            )
 
         self.last_auth_report = report
         self.diagnostics.write_json("auth_debug.json", report)
 
-        if not report.session_ok:
-            return False
+        if report.session_ok:
+            session_state = self.context.storage_state()
+            config.save_pta_session(session_state)
+            self._attempt_background_handoff(session_state, plan)
+            self.manual_login_plan = None
+            browser_state, browser_label = self._browser_status()
+            return ManualLoginOutcome(
+                success=True,
+                state="ready",
+                message="PTA 登录已确认。",
+                browser_state=browser_state,
+                browser_label=browser_label,
+                next_action="none",
+                interrupts_workflow=False,
+                can_resume_client=True,
+            )
 
-        session_state = self.context.storage_state()
-        config.save_pta_session(session_state)
-        self._attempt_background_handoff(session_state, plan)
-        self.manual_login_plan = None
-        return True
+        print(f"[!] 当前仍未获得有效登录态：{report.failure_reason or '未知原因'}")
+        print("[*] 请在浏览器中继续完成登录后，再回到终端按回车重试。")
+        browser_state, browser_label = self._browser_status()
+        return ManualLoginOutcome(
+            success=False,
+            state="logging_in" if report.failure_kind == "login_incomplete" else "failed",
+            message=report.failure_reason or "当前仍未获得有效登录态。",
+            error_kind=report.failure_kind or "login_incomplete",
+            browser_state=browser_state,
+            browser_label=browser_label,
+            next_action="confirm_login",
+            interrupts_workflow=True,
+            can_resume_client=False,
+        )
 
     def list_problem_sets(self) -> list[ProblemSetCandidate]:
         source_urls = [
@@ -611,6 +676,18 @@ class PTAClient:
         print("[*] 已打开隔离浏览器，请手动完成 PTA 登录和验证码。")
         print("[*] 登录成功并进入 PTA 后，回到终端按回车继续。输入 q 取消。")
 
+    def _browser_status(self) -> tuple[str, str]:
+        try:
+            mode = self.current_browser_mode()
+        except Exception as exc:
+            return ("unavailable", f"PTA 浏览器状态不可读：{exc}")
+        if mode == "disconnected":
+            return ("detached", "PTA 浏览器已断开。")
+        normalized_mode = mode.lower()
+        if "headless" in normalized_mode or "hidden" in normalized_mode or "无头" in mode:
+            return ("hidden", mode)
+        return ("visible_login", mode)
+
     def _has_live_page(self) -> bool:
         if not self.page or not self.browser or not self.context:
             return False
@@ -653,18 +730,22 @@ class PTAClient:
         report.profile_identity = self.inspect_identity(f"{config.PTA_BASE_URL}/settings/profile", wait=1200)
 
         if login_error:
+            report.failure_kind = "session_confirm_failed"
             report.failure_reason = login_error
             return report
 
         if not report.dashboard_identity.looks_authenticated():
+            report.failure_kind = "page_unavailable"
             report.failure_reason = "dashboard 页面未识别到有效登录态"
             return report
 
         if report.active_identity.has_route_level_issue():
+            report.failure_kind = "page_unavailable"
             report.failure_reason = "active 页面将当前会话识别为 Guest 或返回“用户不存在”"
             return report
 
         if report.active_identity.login_button_present:
+            report.failure_kind = "login_incomplete"
             report.failure_reason = "active 页面仍显示登录按钮"
             return report
 

@@ -12,6 +12,7 @@ from usecases.problem_sets import ProblemSetUseCase
 from usecases.run_queue import QueueExecutionPlan, QueueUseCase
 from usecases.system_health import SystemHealthUseCase
 from workflow import WorkflowEngine
+from pta_models import ManualLoginOutcome
 
 
 class FakeStore:
@@ -56,7 +57,17 @@ class FakeAuthPtaService:
         raise PtaServiceError("browser unavailable")
 
     def confirm_manual_login(self):
-        return (False, "still logging in")
+        return ManualLoginOutcome(
+            success=False,
+            state="logging_in",
+            message="still logging in",
+            error_kind="login_incomplete",
+            browser_state=self.browser_state[0],
+            browser_label=self.browser_state[1],
+            next_action="confirm_login",
+            interrupts_workflow=True,
+            can_resume_client=False,
+        )
 
     def probe_browser(self):
         return self.browser_state
@@ -64,7 +75,37 @@ class FakeAuthPtaService:
 
 class FakeUnreadableAuthPtaService(FakeAuthPtaService):
     def confirm_manual_login(self):
-        raise PtaServiceError("session unreadable")
+        return ManualLoginOutcome(
+            success=False,
+            state="failed",
+            message="session unreadable",
+            error_kind="session_unreadable",
+            browser_state=self.browser_state[0],
+            browser_label=self.browser_state[1],
+            next_action="confirm_login",
+            interrupts_workflow=True,
+            can_resume_client=False,
+        )
+
+
+class FakePageUnavailableAuthPtaService(FakeAuthPtaService):
+    def confirm_manual_login(self):
+        return ManualLoginOutcome(
+            success=False,
+            state="failed",
+            message="login page is gone",
+            error_kind="page_unavailable",
+            browser_state=self.browser_state[0],
+            browser_label=self.browser_state[1],
+            next_action="confirm_login",
+            interrupts_workflow=True,
+            can_resume_client=False,
+        )
+
+
+class FakeConfirmFailureAuthPtaService(FakeAuthPtaService):
+    def confirm_manual_login(self):
+        raise PtaServiceError("driver crashed")
 
 
 class FakeConfigService:
@@ -216,6 +257,18 @@ class AuthUseCaseTests(unittest.TestCase):
         result = AuthUseCase(FakeUnreadableAuthPtaService()).confirm_manual_login("refresh_problem_sets")
         self.assertFalse(result.success)
         self.assertEqual(result.error_kind, "session_unreadable")
+        self.assertEqual(result.state, "failed")
+
+    def test_confirm_login_page_unavailable_is_preserved(self) -> None:
+        result = AuthUseCase(FakePageUnavailableAuthPtaService()).confirm_manual_login("refresh_problem_sets")
+        self.assertFalse(result.success)
+        self.assertEqual(result.error_kind, "page_unavailable")
+        self.assertEqual(result.state, "failed")
+
+    def test_confirm_login_exception_is_classified_as_session_confirm_failed(self) -> None:
+        result = AuthUseCase(FakeConfirmFailureAuthPtaService()).confirm_manual_login("refresh_problem_sets")
+        self.assertFalse(result.success)
+        self.assertEqual(result.error_kind, "session_confirm_failed")
         self.assertEqual(result.state, "failed")
 
 

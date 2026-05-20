@@ -26,7 +26,8 @@ class ConfigurationUseCase:
         solver_profile: str = "focused",
         queue_concurrency: int = 1,
     ) -> ConfigurationResult:
-        runtime = self.config_service.save_api_key(api_key)
+        candidate_api_key = api_key.strip() or self.config_service.load_api_key()
+        runtime = self.config_service.save_api_key(candidate_api_key)
         current = self.config_service.load_user_preferences()
         preferences = self.config_service.save_user_preferences(
             UserPreferences(

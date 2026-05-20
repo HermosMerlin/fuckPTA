@@ -76,7 +76,23 @@ class AuthAttemptReport:
     active_identity: PageIdentity | None = None
     profile_identity: PageIdentity | None = None
     session_ok: bool = False
+    failure_kind: str = ""
     failure_reason: str = ""
+
+
+@dataclass(slots=True)
+class ManualLoginOutcome:
+    success: bool
+    state: str
+    message: str
+    error_kind: str = ""
+    session_state: str = ""
+    browser_state: str = "unavailable"
+    browser_label: str = ""
+    resume_action: str = ""
+    next_action: str = "none"
+    interrupts_workflow: bool = True
+    can_resume_client: bool = False
 
 
 @dataclass(slots=True)

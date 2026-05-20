@@ -21,6 +21,9 @@ class RuntimeConfig:
 
 
 class ConfigService:
+    def load_api_key(self) -> str:
+        return config.AI_API_KEY or ""
+
     def get_runtime_config(self) -> RuntimeConfig:
         api_key = config.AI_API_KEY or ""
         return RuntimeConfig(

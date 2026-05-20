@@ -172,7 +172,7 @@ def is_startup_loading_screen(state) -> bool:
     center_view = str(getattr(state, "center_view", ""))
     if center_view == ScreenMode.ONBOARDING:
         return False
-    if center_view not in {ScreenMode.SETS, ScreenMode.PROBLEMS, ""}:
+    if center_view not in {ScreenMode.HOME, ScreenMode.SETS, ScreenMode.PROBLEMS, ""}:
         return False
     if str(read_value(getattr(state, "errors", None), "refresh_error", default="") or "").strip():
         return False

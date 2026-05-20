@@ -33,7 +33,7 @@ from app.state import (
     STARTUP_BOOTING,
     STARTUP_READY,
 )
-from domain.enums import ModalState, OnboardingStep, ScreenMode
+from domain.enums import ModalState, ScreenMode
 from infra.background_runner import BackgroundRunner
 from infra.config_service import ConfigService
 from infra.pta_service import PtaService
@@ -103,8 +103,8 @@ class AppShell(App[None]):
 
     CSS = """
     Screen {
-        background: #071018;
-        color: #e7eef4;
+        background: #0b0d10;
+        color: #edf1f5;
     }
 
     #chrome {
@@ -113,21 +113,21 @@ class AppShell(App[None]):
     }
 
     #step-bar {
-        height: 3;
-        border: round #2b4d68;
-        background: #0c1824;
+        height: 4;
+        border: round #222832;
+        background: #11151b;
         padding: 0 1;
     }
 
     #step-title {
         height: 1;
-        color: #f4fbff;
+        color: #f7f9fb;
         text-style: bold;
     }
 
     #step-subtitle {
         height: 1;
-        color: #93acc0;
+        color: #9aa6b2;
     }
 
     #workspace {
@@ -137,28 +137,33 @@ class AppShell(App[None]):
     }
 
     .panel {
-        border: round #26435a;
-        background: #0d1722;
+        border: round #242a34;
+        background: #131821;
     }
 
     .panel.focused {
-        border: round #77c7ff;
-        background: #102030;
+        border: round #8cc7ff;
+        background: #151d28;
     }
 
     .panel-title {
         height: 1;
-        background: #173149;
-        color: #eef6ff;
+        background: #171d26;
+        color: #f3f6f8;
         text-style: bold;
         padding: 0 1;
+    }
+
+    .card-body {
+        padding: 0 1 1 1;
+        color: #cfd8e1;
     }
 
     KeyboardOptionList {
         height: 1fr;
         background: transparent;
         border: none;
-        padding: 0 1 1 1;
+        padding: 0 1;
     }
 
     KeyboardOptionList > .option-list--option {
@@ -170,7 +175,7 @@ class AppShell(App[None]):
     }
 
     KeyboardOptionList > .option-list--option-highlighted {
-        background: #173954;
+        background: #1d3b52;
         color: #ffffff;
     }
 
@@ -182,23 +187,30 @@ class AppShell(App[None]):
 
     .content-panel {
         width: 2fr;
-        min-width: 48;
+        min-width: 54;
     }
 
     .context-panel {
         width: 1fr;
-        min-width: 34;
+        min-width: 30;
     }
 
     #detail-body {
+        height: auto;
+    }
+
+    #right-status-body {
+        height: auto;
+    }
+
+    #right-actions {
         height: 1fr;
-        padding: 0 1 1 1;
     }
 
     #footer-bar {
         height: 3;
-        border: round #27455f;
-        background: #09131d;
+        border: round #242a34;
+        background: #10141a;
         margin-top: 1;
         padding: 0 1;
     }
@@ -251,12 +263,12 @@ class AppShell(App[None]):
 
     #status-bar {
         width: 1fr;
-        color: #97aebf;
+        color: #98a7b5;
     }
 
     #hint-bar {
         width: 1fr;
-        color: #7cc3ff;
+        color: #8cc7ff;
         text-align: right;
     }
     """
@@ -268,20 +280,7 @@ class AppShell(App[None]):
         Binding("left", "move_left", show=False),
         Binding("right", "move_right", show=False),
         Binding("enter", "confirm", show=False),
-        Binding("space", "run_or_resume", show=False),
         Binding("escape", "escape_back", show=False),
-        Binding("tab", "focus_next_region", show=False),
-        Binding("shift+tab", "focus_previous_region", show=False),
-        Binding("z", "toggle_selection", show=False),
-        Binding("x", "clear_or_queue_control", show=False),
-        Binding("s", "submit_current", show=False),
-        Binding("r", "context_refresh", show=False),
-        Binding("p", "open_preferences", show=False),
-        Binding("l", "confirm_login", show=False),
-        Binding("c", "attempt_detail_code", show=False),
-        Binding("j", "attempt_detail_result", show=False),
-        Binding("d", "attempt_detail_diff", show=False),
-        Binding("t", "attempt_detail_prompt", show=False),
     ]
 
     def __init__(self) -> None:
@@ -336,6 +335,7 @@ class AppShell(App[None]):
         self.center_rows: list[ListRow] = []
         self.right_rows: list[ListRow] = []
         self.modal_panel = None
+        self.active_form_input_id: str | None = None
         self.right_highlight = 0
         self.queue_action_cooldown_until = 0.0
 
@@ -349,10 +349,12 @@ class AppShell(App[None]):
                     yield Static("主面板", id="center-title", classes="panel-title")
                     yield KeyboardOptionList(id="center-list")
                 with Vertical(id="right-panel", classes="panel context-panel"):
-                    yield Static("详情", id="detail-title", classes="panel-title")
-                    yield Static("", id="detail-body")
-                    yield Static("操作", id="right-title", classes="panel-title")
+                    yield Static("当前项摘要", id="detail-title", classes="panel-title")
+                    yield Static("", id="detail-body", classes="card-body")
+                    yield Static("当前页操作", id="right-title", classes="panel-title")
                     yield KeyboardOptionList(id="right-list")
+                    yield Static("运行 / 选择状态", id="right-status-title", classes="panel-title")
+                    yield Static("", id="right-status-body", classes="card-body")
             with Vertical(id="footer-bar"):
                 yield Static("", id="selection-summary")
                 yield Static("", id="message-bar")
@@ -456,7 +458,7 @@ class AppShell(App[None]):
         try:
             self.call_from_thread(self.dispatcher.dispatch, next_action)
         except RuntimeError:
-            return
+            self.dispatcher.dispatch(next_action)
 
     def _command_bootstrap_check(self):
         result = self.bootstrap_usecase.evaluate()
@@ -492,7 +494,7 @@ class AppShell(App[None]):
             "problem_sets.refresh.completed",
             problem_sets=problem_sets,
             problem_set_cards=problem_set_cards,
-            return_view=return_view if return_view == ScreenMode.PROBLEMS and current_problem_set_id else ScreenMode.SETS,
+            return_view=return_view if return_view == ScreenMode.PROBLEMS and current_problem_set_id else ScreenMode.HOME,
             current_problem_set_id=current_problem_set_id,
             message="Problem sets refreshed.",
         )
@@ -647,6 +649,10 @@ class AppShell(App[None]):
             self.center_rows = center_panel.rows
             self.right_rows = right_panel.supplement_rows
             self._normalize_navigation_state(center_panel=center_panel)
+            if self.state.center_view == ScreenMode.HOME and center_panel.rows:
+                current_index = self.state.center_index(self.state.center_view)
+                if current_index == 0:
+                    self.state.set_center_index(ScreenMode.HOME, center_panel.preferred_index)
             self._refresh_list("center-list", self.center_rows, self.state.center_index(self.state.center_view))
             self._refresh_list("right-list", self.right_rows, self.right_highlight)
             self.query_one("#step-title", Static).update(center_panel.step_title or center_panel.title)
@@ -655,6 +661,8 @@ class AppShell(App[None]):
             self.query_one("#detail-title", Static).update(right_panel.detail_title)
             self.query_one("#detail-body", Static).update(right_panel.detail_body)
             self.query_one("#right-title", Static).update(right_panel.supplement_title)
+            self.query_one("#right-status-title", Static).update(right_panel.status_title)
+            self.query_one("#right-status-body", Static).update(right_panel.status_body)
             self.query_one("#selection-summary", Static).update(center_panel.footer_summary)
             self.query_one("#message-bar", Static).update(self.state.message)
             self.query_one("#status-bar", Static).update(present_status(self.state))
@@ -680,6 +688,8 @@ class AppShell(App[None]):
             body.update("")
             for widget in (api_label, api_input, solver_label, solver_input, queue_label, queue_input):
                 widget.display = False
+            self._clear_form_input_target()
+            self._clear_stale_input_focus()
             return
 
         panel.set_class(False, "hidden")
@@ -702,8 +712,21 @@ class AppShell(App[None]):
                 queue_input.value = self.state.onboarding.queue_concurrency_input
         visible_inputs = [widget for widget in (api_input, solver_input, queue_input) if widget.display]
         focused = getattr(self.screen, "focused", None)
-        if focused not in visible_inputs:
-            self._focus_first_modal_input()
+        if not visible_inputs:
+            self._clear_form_input_target()
+            self._clear_stale_input_focus()
+            return
+        if not self._is_form_editing():
+            if self.state.focus_region == "modal" and self._is_form_page():
+                self.state.focus_region = "center"
+            self._clear_form_input_target()
+            self._clear_stale_input_focus(visible_inputs)
+            return
+        visible_input_ids = [widget.id for widget in visible_inputs if widget.id]
+        if self.active_form_input_id not in visible_input_ids:
+            self.active_form_input_id = visible_input_ids[0] if visible_input_ids else None
+        if getattr(focused, "id", None) != self.active_form_input_id:
+            self._focus_modal_input(self.active_form_input_id or "")
 
     def _refresh_list(self, widget_id: str, rows: list[ListRow], highlight: int) -> None:
         widget = self.query_one(f"#{widget_id}", KeyboardOptionList)
@@ -719,12 +742,33 @@ class AppShell(App[None]):
         center = self.query_one("#center-panel", Vertical)
         right = self.query_one("#right-panel", Vertical)
         center.set_class(self.state.focus_region == "center", "focused")
-        right.set_class(self.state.focus_region == "right", "focused")
+        right.set_class(False, "focused")
 
     def _modal_input_ids(self) -> list[str]:
         if self.modal_panel is None:
             return []
         return list(self.modal_panel.input_ids)
+
+    def _is_form_page(self) -> bool:
+        return self.state.center_view in {ScreenMode.API_CONFIG, ScreenMode.PREFERENCES}
+
+    def _is_form_editing(self) -> bool:
+        return self._is_form_page() and self.state.modal_state is None and self.state.focus_region == "modal" and bool(self.active_form_input_id)
+
+    def _enter_form_edit_mode(self, widget_id: str) -> None:
+        if not self._is_form_page():
+            return
+        self.active_form_input_id = widget_id
+        self.dispatcher.dispatch(action("focus.set", focus_region="modal"))
+        self._focus_modal_input(widget_id)
+
+    def _restore_form_list_focus(self) -> None:
+        self._clear_form_input_target()
+        self.dispatcher.dispatch(action("focus.set", focus_region="center"))
+        self.set_focus(None)
+
+    def _clear_form_input_target(self) -> None:
+        self.active_form_input_id = None
 
     def _focus_first_modal_input(self) -> None:
         input_ids = self._modal_input_ids()
@@ -733,6 +777,9 @@ class AppShell(App[None]):
         self._focus_modal_input(input_ids[0])
 
     def _focus_modal_input(self, widget_id: str) -> None:
+        if not widget_id:
+            return
+        self.active_form_input_id = widget_id
         try:
             self.query_one(f"#{widget_id}", Input).focus()
         except NoMatches:
@@ -742,30 +789,49 @@ class AppShell(App[None]):
         input_ids = self._modal_input_ids()
         if not input_ids:
             return
-        focused = getattr(self.screen, "focused", None)
+        focused_id = getattr(getattr(self.screen, "focused", None), "id", None) or self.active_form_input_id
         current_index = 0
         for index, widget_id in enumerate(input_ids):
-            try:
-                widget = self.query_one(f"#{widget_id}", Input)
-            except NoMatches:
-                continue
-            if focused is widget:
+            if focused_id == widget_id:
                 current_index = index
                 break
         next_index = (current_index - 1 if reverse else current_index + 1) % len(input_ids)
         self._focus_modal_input(input_ids[next_index])
 
+    def _clear_stale_input_focus(self, visible_inputs: list[Input] | None = None) -> None:
+        focused = getattr(self.screen, "focused", None)
+        if not isinstance(focused, Input):
+            return
+        if visible_inputs and self.state.focus_region == "modal" and focused in visible_inputs:
+            return
+        self.set_focus(None)
+
+    def _confirm_modal_input(self) -> None:
+        input_ids = self._modal_input_ids()
+        if not input_ids or not self._is_form_editing():
+            self._restore_form_list_focus()
+            return
+        focused_id = getattr(getattr(self.screen, "focused", None), "id", None) or self.active_form_input_id
+        for index, widget_id in enumerate(input_ids):
+            if focused_id == widget_id:
+                if index < len(input_ids) - 1:
+                    self._focus_modal_input(input_ids[index + 1])
+                else:
+                    self._save_modal_inputs()
+                return
+        self._focus_first_modal_input()
+
     def _save_modal_inputs(self) -> None:
-        if self.state.modal_state not in {ModalState.API_CONFIG_MODAL, ModalState.PREFERENCES_MODAL}:
+        if self.state.center_view not in {ScreenMode.API_CONFIG, ScreenMode.PREFERENCES}:
             return
         api_key = ""
         solver_profile = ""
         queue_concurrency = ""
-        if self.state.modal_state == ModalState.API_CONFIG_MODAL:
+        if self.state.center_view == ScreenMode.API_CONFIG:
             api_key = self.query_one("#api-key-input", Input).value
         solver_profile = self.query_one("#solver-profile-input", Input).value
         queue_concurrency = self.query_one("#queue-concurrency-input", Input).value
-        if self.state.modal_state == ModalState.API_CONFIG_MODAL:
+        if self.state.center_view == ScreenMode.API_CONFIG:
             self.dispatcher.dispatch(
                 action(
                     "onboarding.save_api_config.requested",
@@ -835,7 +901,16 @@ class AppShell(App[None]):
     def _normalize_row_index(self, rows: list[ListRow], index: int) -> int:
         if not rows:
             return 0
-        return min(max(index, 0), len(rows) - 1)
+        normalized = min(max(index, 0), len(rows) - 1)
+        if not rows[normalized].disabled:
+            return normalized
+        for candidate in range(normalized + 1, len(rows)):
+            if not rows[candidate].disabled:
+                return candidate
+        for candidate in range(normalized - 1, -1, -1):
+            if not rows[candidate].disabled:
+                return candidate
+        return normalized
 
     def _has_rows(self, region: str) -> bool:
         if region == "center":
@@ -852,54 +927,53 @@ class AppShell(App[None]):
         return any(not row.disabled for row in self.right_rows)
 
     def _page_allows_right_focus(self, center_panel=None) -> bool:
-        if self.state.center_view not in {ScreenMode.REVIEW_SELECTION, ScreenMode.QUEUE, ScreenMode.ATTEMPTS}:
-            return False
-        if center_panel is not None and getattr(center_panel, "is_loading_screen", False):
-            return False
-        if is_startup_loading_screen(self.state):
-            return False
-        return self._region_has_real_actions("right")
+        return False
 
     def _normalize_navigation_state(self, *, center_panel=None) -> None:
         self.state.set_center_index(
             self.state.center_view,
             self._normalize_row_index(self.center_rows, self.state.center_index(self.state.center_view)),
         )
-        self.right_highlight = self._normalize_row_index(self.right_rows, self.right_highlight)
-
-        if not self._page_allows_right_focus(center_panel=center_panel):
-            self.right_highlight = 0
-            if self.state.focus_region == "right":
-                self.state.focus_region = "center"
-
-        if self.state.focus_region == "right" and not self._has_rows("right"):
+        self.right_highlight = 0
+        if self.state.focus_region not in {"center", "modal"}:
             self.state.focus_region = "center"
-        elif self.state.focus_region == "center" and not self._has_rows("center"):
-            if self._page_allows_right_focus(center_panel=center_panel):
-                self.state.focus_region = "right"
-            else:
-                self.state.focus_region = "center"
-
-        if not self._has_rows("center") and not self._has_rows("right"):
-            self.state.focus_region = "center"
+        if not self._is_form_page() or self.state.modal_state is not None:
+            self._clear_form_input_target()
+            self._clear_stale_input_focus()
 
     def _move_highlight(self, region: str, delta: int) -> None:
         if region == "center":
             if not self.center_rows:
                 return
             current = self._normalize_row_index(self.center_rows, self.state.center_index(self.state.center_view))
-            self._set_center_index(self._normalize_row_index(self.center_rows, current + delta))
+            next_index = self._move_to_interactive_row(self.center_rows, current, delta)
+            self._set_center_index(next_index)
             return
         if region == "right":
             if not self.right_rows:
                 return
             current = self._normalize_row_index(self.right_rows, self.right_highlight)
-            self.right_highlight = self._normalize_row_index(self.right_rows, current + delta)
+            self.right_highlight = self._move_to_interactive_row(self.right_rows, current, delta)
+
+    def _move_to_interactive_row(self, rows: list[ListRow], current: int, delta: int) -> int:
+        if not rows:
+            return 0
+        step = -1 if delta < 0 else 1
+        candidate = current
+        limit = len(rows) - 1
+        while True:
+            next_candidate = candidate + step
+            if next_candidate < 0 or next_candidate > limit:
+                return self._normalize_row_index(rows, candidate)
+            candidate = next_candidate
+            if not rows[candidate].disabled:
+                return candidate
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         input_ids = self._modal_input_ids()
         if event.input.id not in input_ids:
             return
+        self.active_form_input_id = event.input.id
         current_index = input_ids.index(event.input.id)
         if current_index < len(input_ids) - 1:
             self._focus_modal_input(input_ids[current_index + 1])
@@ -910,46 +984,43 @@ class AppShell(App[None]):
         if event.input.id == "api-key-input":
             self.dispatcher.dispatch(action("onboarding.api_key_input.changed", value=event.value))
         elif event.input.id == "solver-profile-input":
-            if self.state.modal_state == ModalState.API_CONFIG_MODAL:
+            if self.state.center_view == ScreenMode.API_CONFIG:
                 self.dispatcher.dispatch(action("onboarding.solver_profile.changed", value=event.value))
-            elif self.state.modal_state == ModalState.PREFERENCES_MODAL:
+            elif self.state.center_view == ScreenMode.PREFERENCES:
                 self.dispatcher.dispatch(action("preferences.solver_profile.changed", value=event.value))
         elif event.input.id == "queue-concurrency-input":
-            if self.state.modal_state == ModalState.API_CONFIG_MODAL:
+            if self.state.center_view == ScreenMode.API_CONFIG:
                 self.dispatcher.dispatch(action("onboarding.queue_concurrency.changed", value=event.value))
-            elif self.state.modal_state == ModalState.PREFERENCES_MODAL:
+            elif self.state.center_view == ScreenMode.PREFERENCES:
                 self.dispatcher.dispatch(action("preferences.queue_concurrency.changed", value=event.value))
         else:
             return
 
     def action_move_up(self) -> None:
-        if self.state.modal_state is not None:
-            return
+        if self.state.focus_region == "modal":
+            if self._is_form_editing():
+                self._focus_next_modal_input(reverse=True)
+                return
+            self._restore_form_list_focus()
         self._normalize_navigation_state()
         self._move_highlight(self.state.focus_region, -1)
         self._rebuild_all()
 
     def action_move_down(self) -> None:
-        if self.state.modal_state is not None:
-            return
+        if self.state.focus_region == "modal":
+            if self._is_form_editing():
+                self._focus_next_modal_input()
+                return
+            self._restore_form_list_focus()
         self._normalize_navigation_state()
         self._move_highlight(self.state.focus_region, 1)
         self._rebuild_all()
 
     def action_move_left(self) -> None:
-        if self.state.modal_state is not None:
-            return
-        self._normalize_navigation_state()
-        self.dispatcher.dispatch(action("focus.set", focus_region="center"))
+        self.action_escape_back()
 
     def action_move_right(self) -> None:
-        if self.state.modal_state is not None:
-            return
-        self._normalize_navigation_state()
-        if not self._page_allows_right_focus():
-            self._rebuild_all()
-            return
-        self.dispatcher.dispatch(action("focus.set", focus_region="right"))
+        self.action_confirm()
 
     def action_focus_next_region(self) -> None:
         if self.state.modal_state is not None:
@@ -970,78 +1041,122 @@ class AppShell(App[None]):
 
     def action_escape_back(self) -> None:
         if self.state.modal_state is not None:
-            self.dispatcher.dispatch(action("modal.close"))
+            self.dispatcher.dispatch(action("modal.cancel"))
+            return
+        if self.state.focus_region == "modal" and self.state.center_view in {ScreenMode.API_CONFIG, ScreenMode.PREFERENCES}:
+            self._restore_form_list_focus()
             return
         self.dispatcher.dispatch(action("navigation.back"))
 
     def action_confirm(self) -> None:
-        if self.state.modal_state == ModalState.START_RUN_CONFIRM:
-            self.dispatcher.dispatch(action("run.confirmed"))
-            return
-        if self.state.modal_state in {ModalState.API_CONFIG_MODAL, ModalState.PREFERENCES_MODAL}:
-            self._save_modal_inputs()
-            return
-        if self.state.modal_state in {ModalState.NOTICE, ModalState.EXECUTION_LOCKED}:
-            self.dispatcher.dispatch(action("modal.close"))
+        if self.state.modal_state is not None:
+            self.dispatcher.dispatch(action("modal.confirm"))
             return
         self._normalize_navigation_state()
-        if self.state.center_view == ScreenMode.ONBOARDING:
-            row = self._current_center_row()
-            if self.state.onboarding.step == OnboardingStep.API_CONFIG and row.row_id == "onboarding-api":
-                self.dispatcher.dispatch(action("onboarding.open_api_config"))
-            elif self.state.onboarding.step == OnboardingStep.PTA_LOGIN:
-                if row.row_id == "onboarding-confirm":
-                    self.dispatcher.dispatch(action("auth.confirm_manual_login.requested"))
-                else:
-                    self.dispatcher.dispatch(
-                        action("auth.open_manual_login.requested", resume_action="refresh_problem_sets")
-                    )
+        if self.state.focus_region == "modal" and self._is_form_editing():
+            self._confirm_modal_input()
             return
-        if self.state.focus_region == "right":
-            row = self._current_right_row()
-            if row.disabled:
-                return
-            if self.state.center_view == ScreenMode.REVIEW_SELECTION and row.row_id == "review-clear":
-                self.dispatcher.dispatch(action("selection.clear"))
-                return
-            if self.state.center_view == ScreenMode.REVIEW_SELECTION and row.row_id == "review-prepare":
-                self.dispatcher.dispatch(action("run.confirmed"))
-                return
-            if self.state.center_view == ScreenMode.QUEUE and row.row_id == "queue-open-attempts":
-                self.dispatcher.dispatch(
-                    action("attempts.open", item_index=self.state.center_index(ScreenMode.QUEUE))
-                )
-                return
-            if self.state.center_view == ScreenMode.QUEUE and row.row_id == "queue-submit-current":
-                self.dispatcher.dispatch(action("queue.submit.requested"))
-                return
-            elif self.state.center_view == ScreenMode.ATTEMPTS and row.row_id.startswith("mode-"):
-                self.dispatcher.dispatch(action("attempts.detail_mode.set", mode=row.row_id.replace("mode-", "")))
+        if self.state.focus_region == "modal":
+            self._restore_form_list_focus()
+        row = self._current_center_row()
+        row_id = row.row_id
+        if self.state.center_view == ScreenMode.HOME:
+            self._handle_home_row(row_id)
             return
-        if self.state.focus_region != "center":
+        if self.state.center_view == ScreenMode.API_CONFIG:
+            if row_id == "api-edit-key":
+                self._enter_form_edit_mode("api-key-input")
+                return
+            if row_id == "api-edit-solver":
+                self._enter_form_edit_mode("solver-profile-input")
+                return
+            if row_id == "api-edit-queue":
+                self._enter_form_edit_mode("queue-concurrency-input")
+                return
+            if row_id == "api-save":
+                self._save_modal_inputs()
+                return
+            if row_id == "api-back":
+                self.action_escape_back()
+                return
+            return
+        if self.state.center_view == ScreenMode.PTA_LOGIN:
+            if row_id == "login-open-browser":
+                self.dispatcher.dispatch(action("auth.open_manual_login.requested", resume_action="refresh_problem_sets"))
+                return
+            if row_id == "login-confirm":
+                self.dispatcher.dispatch(action("auth.confirm_manual_login.requested"))
+                return
+            if row_id == "login-back":
+                self.action_escape_back()
+                return
+            return
+        if self.state.center_view == ScreenMode.PREFERENCES:
+            if row_id == "prefs-edit-solver":
+                self._enter_form_edit_mode("solver-profile-input")
+                return
+            if row_id == "prefs-edit-queue":
+                self._enter_form_edit_mode("queue-concurrency-input")
+                return
+            if row_id == "prefs-save":
+                self._save_modal_inputs()
+                return
+            if row_id == "prefs-back":
+                self.action_escape_back()
+                return
             return
         if self.state.center_view == ScreenMode.SETS:
-            row = self._current_center_row()
-            if row.row_id:
+            if row_id:
                 self.dispatcher.dispatch(
                     action(
                         "navigation.open_set",
-                        set_id=row.row_id,
-                        cached=row.row_id in self.state.data.problem_cache,
+                        set_id=row_id,
+                        cached=row_id in self.state.data.problem_cache,
                         open_after=True,
                     )
                 )
             return
-        if self.state.center_view == ScreenMode.REVIEW_SELECTION:
-            self.dispatcher.dispatch(action("run.confirmed"))
+        if self.state.center_view == ScreenMode.PROBLEMS:
+            if row_id == "problems-start-run":
+                self.dispatcher.dispatch(action("run.requested"))
+                return
+            if row_id == "problems-clear-selection":
+                self.dispatcher.dispatch(action("selection.clear"))
+                return
+            if row_id.startswith("problem:"):
+                self.dispatcher.dispatch(action("selection.toggle_problem", set_id=self.state.current_problem_set_id, problem_id=row_id))
+                return
+            if row_id:
+                self.dispatcher.dispatch(
+                    action(
+                        "selection.toggle_problem",
+                        set_id=self.state.current_problem_set_id,
+                        problem_id=row_id,
+                    )
+                )
             return
         if self.state.center_view == ScreenMode.QUEUE:
-            self.dispatcher.dispatch(
-                action("attempts.open", item_index=self.state.center_index(ScreenMode.QUEUE))
-            )
+            if row_id == "queue-submit-current":
+                self.dispatcher.dispatch(action("queue.submit.requested"))
+                return
+            if row_id:
+                self.dispatcher.dispatch(action("attempts.open", item_index=self.state.center_index(ScreenMode.QUEUE)))
+            return
+        if self.state.center_view == ScreenMode.ATTEMPTS:
+            return
 
     def action_run_or_resume(self) -> None:
         if self.state.modal_state is not None:
+            return
+        if self.state.center_view == ScreenMode.HOME:
+            if self.state.queue.current_task is not None and self.state.queue.lifecycle in {"paused", "ready", "running", "failed"}:
+                self.dispatcher.dispatch(action("navigation.open_queue"))
+                return
+            if self.state.selection_count() > 0:
+                self.dispatcher.dispatch(action("run.requested"))
+            else:
+                row = self._current_center_row()
+                self._handle_home_row(row.row_id)
             return
         if self.state.center_view == ScreenMode.QUEUE:
             if self.state.queue.current_task is None or self.state.queue.worker_active or self._queue_action_locked():
@@ -1061,6 +1176,8 @@ class AppShell(App[None]):
         if self.state.focus_region != "center":
             return
         row = self._current_center_row()
+        if self.state.center_view == ScreenMode.HOME:
+            return
         if self.state.center_view == ScreenMode.SETS and row.row_id:
             self.dispatcher.dispatch(action("selection.toggle_set", set_id=row.row_id))
         elif self.state.center_view == ScreenMode.PROBLEMS and row.row_id:
@@ -1102,6 +1219,15 @@ class AppShell(App[None]):
         self.dispatcher.dispatch(action("preferences.open"))
 
     def action_context_refresh(self) -> None:
+        if self.state.center_view == ScreenMode.HOME:
+            self.dispatcher.dispatch(
+                action(
+                    "problem_sets.refresh.requested",
+                    return_view=ScreenMode.HOME,
+                    return_set_id=self.state.current_problem_set_id,
+                )
+            )
+            return
         if self.state.center_view == ScreenMode.PROBLEMS and self.state.current_problem_set_id:
             self.dispatcher.dispatch(
                 action(
@@ -1116,7 +1242,7 @@ class AppShell(App[None]):
             self.dispatcher.dispatch(
                 action(
                     "problem_sets.refresh.requested",
-                    return_view=ScreenMode.SETS,
+                    return_view=ScreenMode.HOME,
                     return_set_id=self.state.current_problem_set_id,
                 )
             )
@@ -1147,3 +1273,47 @@ class AppShell(App[None]):
     def action_attempt_detail_prompt(self) -> None:
         if self.state.center_view == ScreenMode.ATTEMPTS:
             self.dispatcher.dispatch(action("attempts.detail_mode.set", mode="prompt"))
+
+    def _handle_home_row(self, row_id: str) -> None:
+        if row_id == "home-open-api":
+            self.dispatcher.dispatch(action("onboarding.open_api_config"))
+            return
+        if row_id == "home-open-login":
+            self.dispatcher.dispatch(action("auth.login_prompt.open"))
+            return
+        if row_id == "home-open-sets":
+            if not self._api_ready():
+                self.dispatcher.dispatch(action("navigation.open_api_config"))
+                return
+            if not self._pta_ready():
+                self.dispatcher.dispatch(action("navigation.open_pta_login"))
+                return
+            if not (self.state.data.problem_sets or self.state.data.problem_set_cards):
+                self.dispatcher.dispatch(
+                    action(
+                        "problem_sets.refresh.requested",
+                        return_view=ScreenMode.HOME,
+                        return_set_id=self.state.current_problem_set_id,
+                    )
+                )
+                return
+            self.dispatcher.dispatch(action("navigation.open_sets"))
+            return
+        if row_id == "home-open-queue":
+            self.dispatcher.dispatch(action("navigation.open_queue"))
+            return
+        if row_id == "home-open-preferences":
+            self.dispatcher.dispatch(action("preferences.open"))
+            return
+
+    def _api_ready(self) -> bool:
+        snapshot = getattr(self.state.ui, "health_snapshot", None)
+        if snapshot is not None:
+            return str(getattr(getattr(snapshot, "api", None), "state", "")) == "ready"
+        return self.state.health.api_state == "readable"
+
+    def _pta_ready(self) -> bool:
+        snapshot = getattr(self.state.ui, "health_snapshot", None)
+        if snapshot is not None:
+            return str(getattr(getattr(snapshot, "pta", None), "state", "")) == "ready"
+        return self.state.health.pta_session_state == "readable"

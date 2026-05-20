@@ -3,13 +3,7 @@ from __future__ import annotations
 import unittest
 
 from app.actions import action
-from app.commands import (
-    LoadProblemSetCommand,
-    PrepareAttemptsViewCommand,
-    PrepareRunCommand,
-    RefreshProblemSetsCommand,
-    StartQueueRunCommand,
-)
+from app.commands import LoadProblemSetCommand, PrepareAttemptsViewCommand, PrepareRunCommand, RefreshProblemSetsCommand, StartQueueRunCommand
 from app.reducer import reduce
 from app.state import AppState, HealthState
 from app_models import AttemptRecord, ProblemSummary, TaskItem, TaskRun, UserPreferences
@@ -33,7 +27,11 @@ def make_health_snapshot(api_state: str = "ready", pta_state: str = "ready") -> 
 
 
 class ReducerTests(unittest.TestCase):
-    def test_bootstrap_to_onboarding_routes_screen(self) -> None:
+    def test_default_state_starts_on_home(self) -> None:
+        state = AppState()
+        self.assertEqual(state.center_view, "home")
+
+    def test_bootstrap_blocked_stays_on_home(self) -> None:
         state = AppState()
         snapshot = make_health_snapshot(api_state="missing", pta_state="ready")
         next_state, commands = reduce(
@@ -48,48 +46,75 @@ class ReducerTests(unittest.TestCase):
                 onboarding_step="api_config",
             ),
         )
-        self.assertEqual(next_state.center_view, "onboarding")
+        self.assertEqual(next_state.center_view, "home")
         self.assertTrue(next_state.onboarding.active)
         self.assertEqual(next_state.onboarding.step, "api_config")
         self.assertIs(next_state.ui.health_snapshot, snapshot)
         self.assertFalse(commands)
 
+    def test_bootstrap_ready_lands_on_home(self) -> None:
+        state = AppState()
+        next_state, _ = reduce(
+            state,
+            action(
+                "bootstrap.completed",
+                phase="ready",
+                health_snapshot=make_health_snapshot(),
+                health=HealthState(api_state="readable", pta_session_state="readable", model_name="demo"),
+                message="环境已就绪。",
+                onboarding_active=False,
+                onboarding_step="done",
+            ),
+        )
+        self.assertEqual(next_state.center_view, "home")
+
+    def test_open_login_prompt_opens_page(self) -> None:
+        state = AppState()
+        next_state, _ = reduce(state, action("auth.login_prompt.open"))
+        self.assertEqual(next_state.center_view, "pta_login")
+        self.assertIsNone(next_state.modal_state)
+
     def test_preferences_open_uses_saved_values(self) -> None:
         state = AppState()
         state.preferences = UserPreferences(solver_profile="balanced", queue_concurrency=4)
         next_state, commands = reduce(state, action("preferences.open"))
-        self.assertEqual(next_state.modal_state, "preferences")
+        self.assertEqual(next_state.center_view, "preferences")
         self.assertEqual(next_state.onboarding.solver_profile_input, "balanced")
         self.assertEqual(next_state.onboarding.queue_concurrency_input, "4")
         self.assertFalse(commands)
 
     def test_open_uncached_set_emits_load_command(self) -> None:
         state = AppState()
-        next_state, commands = reduce(
-            state,
-            action("navigation.open_set", set_id="set-1", cached=False, open_after=True),
-        )
+        next_state, commands = reduce(state, action("navigation.open_set", set_id="set-1", cached=False, open_after=True))
         self.assertEqual(next_state.center_view, "problems")
         self.assertEqual(next_state.loading_problem_set_id, "set-1")
         self.assertEqual(len(commands), 1)
         self.assertIsInstance(commands[0], LoadProblemSetCommand)
 
-    def test_run_requested_with_missing_health_opens_execution_lock_modal(self) -> None:
+    def test_navigation_open_sets_and_queue(self) -> None:
+        state = AppState()
+        state.queue.current_task = make_task()
+        next_state, _ = reduce(state, action("navigation.open_sets"))
+        self.assertEqual(next_state.center_view, "sets")
+        next_state, _ = reduce(next_state, action("navigation.open_queue"))
+        self.assertEqual(next_state.center_view, "queue")
+
+    def test_run_requested_with_missing_health_opens_api_config_page(self) -> None:
         state = AppState()
         state.selected_sets.add("set-1")
         state.health = HealthState(pta_session_state="readable", api_state="missing", model_name="demo")
         next_state, commands = reduce(state, action("run.requested"))
-        self.assertEqual(next_state.modal_state, "execution-locked")
+        self.assertEqual(next_state.center_view, "api_config")
         self.assertFalse(commands)
 
-    def test_run_requested_routes_to_review_selection(self) -> None:
+    def test_run_requested_routes_directly_to_prepare(self) -> None:
         state = AppState()
         state.selected_sets.add("set-1")
         state.ui.health_snapshot = make_health_snapshot()
         state.health = HealthState(pta_session_state="readable", api_state="readable", model_name="demo")
         next_state, commands = reduce(state, action("run.requested"))
-        self.assertEqual(next_state.center_view, "review_selection")
-        self.assertFalse(commands)
+        self.assertEqual(next_state.queue_state, "preparing")
+        self.assertIsInstance(commands[0], PrepareRunCommand)
 
     def test_run_confirmed_then_prepared_auto_starts_queue(self) -> None:
         state = AppState()
@@ -121,7 +146,7 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(len(next_state.navigation.stack), 1)
         self.assertIsInstance(commands[0], PrepareAttemptsViewCommand)
 
-    def test_auth_confirmation_success_resumes_problem_set_refresh(self) -> None:
+    def test_auth_confirmation_success_resumes_problem_set_refresh_to_home(self) -> None:
         state = AppState()
         state.ui.health_snapshot = make_health_snapshot(api_state="ready", pta_state="missing")
         state.health.api_state = "readable"
@@ -140,15 +165,19 @@ class ReducerTests(unittest.TestCase):
                 ),
             ),
         )
-        self.assertFalse(next_state.onboarding.active)
-        self.assertEqual(next_state.center_view, "sets")
-        self.assertIsInstance(commands[0], RefreshProblemSetsCommand)
-        self.assertEqual(next_state.ui.health_snapshot.pta.state, "ready")
+        self.assertTrue(next_state.onboarding.active)
+        self.assertEqual(next_state.center_view, "pta_login")
+        self.assertEqual(next_state.modal_state, "notice")
+        self.assertFalse(commands)
+
+        ack_state, ack_commands = reduce(next_state, action("modal.confirm"))
+        self.assertFalse(ack_state.onboarding.active)
+        self.assertEqual(ack_state.center_view, "home")
+        self.assertIsInstance(ack_commands[0], RefreshProblemSetsCommand)
+        self.assertEqual(ack_commands[0].return_view, "home")
 
     def test_auth_open_failure_shows_notice(self) -> None:
         state = AppState()
-        state.onboarding.active = True
-        state.onboarding.step = "pta_login"
         next_state, commands = reduce(
             state,
             action(
@@ -172,10 +201,12 @@ class ReducerTests(unittest.TestCase):
         self.assertIn("network down", next_state.ui.notice_content)
         self.assertFalse(commands)
 
-    def test_api_config_save_completed_updates_preferences_and_prompts_login(self) -> None:
+    def test_api_config_save_completed_moves_to_login_page(self) -> None:
         state = AppState()
+        state.center_view = "api_config"
         state.onboarding.active = True
         state.onboarding.step = "api_config"
+        state.ui.health_snapshot = make_health_snapshot(api_state="missing", pta_state="missing")
         result = ConfigurationResult(
             configured=True,
             message="API 配置已保存。",
@@ -183,8 +214,43 @@ class ReducerTests(unittest.TestCase):
         )
         next_state, commands = reduce(state, action("config.save_api_config.completed", result=result))
         self.assertEqual(next_state.preferences.solver_profile, "balanced")
+        self.assertEqual(next_state.center_view, "api_config")
         self.assertEqual(next_state.onboarding.step, "pta_login")
         self.assertEqual(next_state.modal_state, "notice")
+        self.assertFalse(commands)
+
+    def test_preferences_save_completed_stays_on_page_and_shows_notice(self) -> None:
+        state = AppState()
+        state.center_view = "preferences"
+        result = ConfigurationResult(
+            configured=True,
+            message="偏好设置已保存。",
+            preferences=UserPreferences(solver_profile="balanced", queue_concurrency=3),
+        )
+        next_state, commands = reduce(state, action("preferences.save.completed", result=result))
+        self.assertEqual(next_state.preferences.solver_profile, "balanced")
+        self.assertEqual(next_state.center_view, "preferences")
+        self.assertEqual(next_state.modal_state, "notice")
+        self.assertEqual(next_state.focus_region, "modal")
+        self.assertIn("偏好设置已保存", next_state.ui.notice_content)
+        self.assertFalse(commands)
+
+    def test_navigation_back_from_api_config_prompts_confirm(self) -> None:
+        state = AppState()
+        state.center_view = "api_config"
+        next_state, commands = reduce(state, action("navigation.back"))
+        self.assertEqual(next_state.modal_state, "api_config")
+        self.assertEqual(next_state.focus_region, "modal")
+        self.assertEqual(next_state.ui.modal_payload["confirm_action"], "navigation.back.confirmed")
+        self.assertFalse(commands)
+
+    def test_navigation_back_from_pta_login_prompts_confirm(self) -> None:
+        state = AppState()
+        state.center_view = "pta_login"
+        next_state, commands = reduce(state, action("navigation.back"))
+        self.assertEqual(next_state.modal_state, "pta_login_confirm")
+        self.assertEqual(next_state.focus_region, "modal")
+        self.assertEqual(next_state.ui.modal_payload["confirm_action"], "navigation.back.confirmed")
         self.assertFalse(commands)
 
     def test_attempts_loaded_selects_latest_version(self) -> None:
@@ -206,7 +272,7 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(next_state.center_index("attempts"), 1)
         self.assertIs(next_state.data.attempt_list_snapshot, attempt_snapshot)
 
-    def test_problem_set_refresh_completed_writes_cards(self) -> None:
+    def test_problem_set_refresh_completed_returns_to_home(self) -> None:
         state = AppState()
         cards = [type("ProblemSetCardModel", (), {"problem_set_id": "set-1", "display_title": "Card One", "selected": False})()]
         next_state, _ = reduce(
@@ -215,11 +281,12 @@ class ReducerTests(unittest.TestCase):
                 "problem_sets.refresh.completed",
                 problem_sets=[],
                 problem_set_cards=cards,
-                return_view="sets",
+                return_view="home",
                 current_problem_set_id="",
                 message="题集已刷新。",
             ),
         )
+        self.assertEqual(next_state.center_view, "home")
         self.assertIs(next_state.data.problem_set_cards, cards)
 
     def test_problem_set_load_completed_writes_problem_cards(self) -> None:
@@ -241,10 +308,7 @@ class ReducerTests(unittest.TestCase):
         state = AppState()
         task = make_task()
         queue_snapshot = type("QueueSnapshot", (), {"title": "Event Snapshot"})()
-        next_state, _ = reduce(
-            state,
-            action("queue.event", task=task, queue_snapshot=queue_snapshot, message="已暂停。"),
-        )
+        next_state, _ = reduce(state, action("queue.event", task=task, queue_snapshot=queue_snapshot, message="已暂停。"))
         self.assertIs(next_state.queue.snapshot, queue_snapshot)
 
     def test_bootstrap_requested_enters_booting_state(self) -> None:
@@ -254,12 +318,19 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(next_state.ui.health_snapshot.runtime.state, "booting")
         self.assertTrue(commands)
 
-    def test_selection_clear_leaves_review_and_returns_to_sets(self) -> None:
+    def test_selection_clear_stays_on_current_page(self) -> None:
         state = AppState()
-        state.center_view = "review_selection"
+        state.center_view = "problems"
         state.selected_sets.add("set-1")
         next_state, _ = reduce(state, action("selection.clear"))
-        self.assertEqual(next_state.center_view, "sets")
+        self.assertEqual(next_state.center_view, "problems")
+        self.assertEqual(next_state.selection_count(), 0)
+
+    def test_navigation_back_from_work_pages_returns_home(self) -> None:
+        state = AppState()
+        state.center_view = "problems"
+        next_state, _ = reduce(state, action("navigation.back"))
+        self.assertEqual(next_state.center_view, "home")
 
 
 if __name__ == "__main__":
