@@ -14,7 +14,7 @@ from tui.view_models import (
     read_value,
     select_problem_cards,
     select_problem_set_cards,
-    select_queue_group_current_index,
+    select_queue_current_index,
     select_queue_snapshot,
 )
 
@@ -172,21 +172,21 @@ def _present_problems_compat(state) -> CenterPanelViewModel:
 
 
 def _present_queue(state) -> CenterPanelViewModel:
-    rows = _queue_group_rows(state)
+    rows = _queue_item_rows(state)
     if not rows:
         rows = [ListRow("当前没有执行任务。", row_id="queue-empty", disabled=True)]
 
-    footer = "↑↓ 选择题单分组，Space 继续/开始，X 暂停，Enter 仅切换当前分组。"
-    if _queue_submit_available(_queue_source(state)):
-        footer = "↑↓ 选择题单分组，Space 继续/开始，X 暂停，Enter 聚焦当前分组，S 提交当前版本。"
+    footer = "↑↓ 选择题目，Space 继续/提交当前题，X 暂停。"
+    if _queue_submit_available(state):
+        footer = "↑↓ 选择题目，Space 或 S 提交当前版本，X 暂停。"
 
     return CenterPanelViewModel(
         title="执行工作台",
         rows=rows,
         step_title="EXECUTION",
-        step_subtitle="左侧按题单聚合显示执行进度；右侧展示当前运行摘要与 AI 片段。",
+        step_subtitle="中间显示题目队列；右侧展示当前题、运行统计和可用快捷键。",
         footer_summary=footer,
-        preferred_index=select_queue_group_current_index(state) or 0,
+        preferred_index=select_queue_current_index(state) or 0,
     )
 
 
@@ -329,6 +329,46 @@ def _queue_group_rows(state) -> list[ListRow]:
     return rows
 
 
+def _queue_item_rows(state) -> list[ListRow]:
+    task = state.queue.current_task
+    if task is not None:
+        return [_queue_item_row_from_task_item(item, index == task.current_index, index) for index, item in enumerate(task.items)]
+
+    snapshot = select_queue_snapshot(state)
+    snapshot_items = read_value(snapshot, "items", default=None) if snapshot is not None else None
+    if isinstance(snapshot_items, list):
+        return [_queue_item_row_from_view(item, index) for index, item in enumerate(snapshot_items)]
+    return []
+
+
+def _queue_item_row_from_view(item: object, index: int) -> ListRow:
+    marker = ">" if bool(read_value(item, "is_current", default=False)) else " "
+    label = str(read_value(item, "label", default="") or "").strip()
+    title = str(read_value(item, "title", default="") or "").strip()
+    status = localize_text(read_value(item, "status_badge", "status", default=""))
+    stage = localize_text(read_value(item, "stage_label", "stage", default=""))
+    attempts = read_value(item, "attempt_count", default=0) or 0
+    parts = [part for part in (status, stage, f"尝试 {attempts}") if str(part).strip()]
+    prompt = f"{marker} {label} {title}".strip()
+    if parts:
+        prompt += "  |  " + " / ".join(str(part) for part in parts)
+    return ListRow(prompt, payload=item, row_id=f"queue-item:{index}")
+
+
+def _queue_item_row_from_task_item(item: TaskItem, current: bool, index: int) -> ListRow:
+    marker = ">" if current else " "
+    label = str(getattr(item.problem, "label", "") or "").strip()
+    title = str(getattr(item.problem, "title", "") or "").strip()
+    status = localize_text(getattr(item, "status", ""))
+    stage = localize_text(getattr(item, "current_stage_label", "") or getattr(item, "current_stage", ""))
+    attempts = getattr(item, "attempt_count", 0) or 0
+    parts = [part for part in (status, stage, f"尝试 {attempts}") if str(part).strip()]
+    prompt = f"{marker} {label} {title}".strip()
+    if parts:
+        prompt += "  |  " + " / ".join(str(part) for part in parts)
+    return ListRow(prompt, payload=item, row_id=f"queue-item:{index}")
+
+
 def _queue_groups(state) -> list[QueueSetGroup]:
     task = state.queue.current_task
     if task is None:
@@ -455,12 +495,14 @@ def _pta_ready(state) -> bool:
     return _health_branch_state(state, "pta") in {"readable", "ready"}
 
 
-def _queue_submit_available(source: object | None) -> bool:
-    if source is None:
-        return False
-    actions = read_value(source, "available_actions", default=None) or []
-    if isinstance(actions, (list, tuple)) and "submit_current" in [str(item) for item in actions]:
-        return True
-    current_method = getattr(source, "current_item", None)
-    current = current_method() if callable(current_method) else read_value(source, "current", default=None) or source
-    return bool(read_value(current, "last_attempt_id", default="")) and str(read_value(current, "status", default="")) not in {"accepted", "skipped"}
+def _queue_submit_available(state) -> bool:
+    task = state.queue.current_task
+    if task is not None:
+        current_item = task.current_item()
+        return bool(current_item is not None and current_item.last_attempt_id and current_item.status == "review_ready")
+
+    snapshot = select_queue_snapshot(state)
+    current = read_value(snapshot, "current", default=None) if snapshot is not None else None
+    status = str(read_value(current, "status", default="") or "")
+    next_action = str(read_value(current, "next_action_label", default="") or "")
+    return status == "review_ready" or next_action == "submit_current"

@@ -35,7 +35,7 @@ def present_hint(state) -> str:
     if state.center_view == ScreenMode.PROBLEMS:
         return "兼容页：Esc 返回首页。"
     if state.center_view == ScreenMode.QUEUE:
-        return "↑↓ 选择题单分组，Space 继续/开始，X 暂停，Esc 返回首页。"
+        return "↑↓ 选择题目，Space 继续/提交当前题，X 暂停，Esc 返回首页。"
     if state.center_view == ScreenMode.ATTEMPTS:
         return "旧尝试页兼容模式，Esc 返回执行工作台。"
     return ""
