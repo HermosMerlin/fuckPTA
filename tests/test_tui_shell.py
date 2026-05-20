@@ -315,11 +315,62 @@ if TEXTUAL_AVAILABLE:
                             "problem_count": 1,
                         },
                     )()
-                    with patch.object(app, "_command_start_queue", return_value=None):
-                        app.action_run_or_resume()
-                        await pilot.pause()
+                    app.action_run_or_resume()
+                    await pilot.pause()
                 self.assertEqual(app.state.center_view, "queue")
-                self.assertIn(app.state.queue_state, {"running", "ready"})
+                self.assertEqual(app.state.queue_state, "ready")
+                self.assertFalse(app.state.queue.worker_active)
+
+        async def test_queue_space_starts_prepared_queue_after_selection(self) -> None:
+            app = self.build_app(FakeStore(problem_sets=[make_problem_set("set-1", "One")]))
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.health = HealthState(pta_session_state="readable", api_state="readable", model_name="demo")
+                app.state.data.problem_set_cards = [make_problem_set_card("set-1", "One", selected=True)]
+                app.state.selected_sets.add("set-1")
+                app.state.data.problem_cache["set-1"] = [
+                    ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a", problem_set_id="set-1")
+                ]
+                app._rebuild_all()
+
+                with patch.object(app.queue_usecase, "prepare_run") as prepare_run:
+                    task = make_task()
+                    prepare_run.return_value = type(
+                        "Prepared",
+                        (),
+                        {
+                            "missing_cache": {},
+                            "task": task,
+                            "set_count": 1,
+                            "problem_count": 1,
+                        },
+                    )()
+                    await pilot.press("space")
+                    await pilot.pause()
+
+                self.assertEqual(app.state.center_view, "queue")
+                self.assertEqual(app.state.queue_state, "ready")
+                self.assertFalse(app.state.queue.worker_active)
+
+                with patch.object(app.queue_usecase, "run_queue") as run_queue:
+                    run_queue.return_value = type(
+                        "Plan",
+                        (),
+                        {
+                            "event": type(
+                                "Event",
+                                (),
+                                {"task": task, "message": "started from queue space", "item": task.items[0], "attempt": None},
+                            )(),
+                            "concurrency": 1,
+                        },
+                    )()
+                    await pilot.press("space")
+                    await pilot.pause()
+
+                run_queue.assert_called_once()
+                self.assertEqual(app.state.message, "started from queue space")
 
         async def test_home_space_opens_queue_when_no_selection_but_queue_exists(self) -> None:
             task = make_task()

@@ -267,7 +267,7 @@ class ReducerTests(unittest.TestCase):
         self.assertEqual(next_state.queue_state, "preparing")
         self.assertIsInstance(commands[0], PrepareRunCommand)
 
-    def test_run_confirmed_then_prepared_auto_starts_queue(self) -> None:
+    def test_run_confirmed_then_prepared_waits_for_queue_space(self) -> None:
         state = AppState()
         state.selected_sets.add("set-1")
         state.ui.health_snapshot = make_health_snapshot()
@@ -283,9 +283,15 @@ class ReducerTests(unittest.TestCase):
             action("run.prepared", task=task, queue_snapshot=queue_snapshot, message="Prepared queue.", missing_cache={}),
         )
         self.assertEqual(next_state.center_view, "queue")
-        self.assertEqual(next_state.queue_state, "running")
+        self.assertEqual(next_state.queue_state, "ready")
+        self.assertFalse(next_state.queue.worker_active)
         self.assertEqual(next_state.queue.current_task, task)
         self.assertIs(next_state.queue.snapshot, queue_snapshot)
+        self.assertFalse(commands)
+
+        next_state, commands = reduce(next_state, action("queue.start.requested"))
+        self.assertEqual(next_state.queue_state, "running")
+        self.assertTrue(next_state.queue.worker_active)
         self.assertIsInstance(commands[0], StartQueueRunCommand)
 
     def test_attempts_open_pushes_navigation_and_emits_command(self) -> None:

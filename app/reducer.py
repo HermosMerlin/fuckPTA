@@ -566,7 +566,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         if _effective_pta_state(next_state) != "ready":
             next_state.message = "请先完成 PTA 登录。"
             return reduce(next_state, Action(type="navigation.open_pta_login"))
-        next_state.queue.auto_start_when_prepared = True
+        next_state.queue.auto_start_when_prepared = False
         next_state.queue_state = QueueLifecycle.PREPARING
         next_state.focus_region = "center"
         commands.append(PrepareRunCommand(group="queue"))
