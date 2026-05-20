@@ -60,6 +60,7 @@ from tui.view_models import (
     select_attempt_current_index,
     select_health_snapshot,
     select_problem_set_cards,
+    select_queue_group_current_index,
     select_queue_current_index,
     select_queue_lifecycle,
 )
@@ -287,6 +288,12 @@ class AppShell(App[None]):
         Binding("down", "move_down", show=False),
         Binding("left", "move_left", show=False),
         Binding("right", "move_right", show=False),
+        Binding("space", "run_or_resume", show=False),
+        Binding("z", "toggle_selection", show=False),
+        Binding("x", "clear_or_queue_control", show=False),
+        Binding("p", "open_preferences", show=False),
+        Binding("r", "context_refresh", show=False),
+        Binding("s", "submit_current", show=False),
         Binding("enter", "confirm", show=False),
         Binding("escape", "escape_back", show=False),
     ]
@@ -627,6 +634,37 @@ class AppShell(App[None]):
             message=f"已加载 {len(attempts)} 条尝试记录。",
         )
 
+    def _refresh_current_attempt_preview(self) -> None:
+        task = self.state.queue.current_task
+        if task is None:
+            self.state.data.current_attempt_preview = ""
+            self.state.data.current_attempt_preview_item_id = ""
+            self.state.data.current_attempt_preview_attempt_id = ""
+            return
+
+        item = task.current_item()
+        if item is None:
+            self.state.data.current_attempt_preview = ""
+            self.state.data.current_attempt_preview_item_id = ""
+            self.state.data.current_attempt_preview_attempt_id = ""
+            return
+
+        attempts = self.workflow.load_attempts_for_item(task, item)
+        attempt = None
+        if item.last_attempt_id:
+            attempt = next((candidate for candidate in reversed(attempts) if candidate.attempt_id == item.last_attempt_id), None)
+        if attempt is None and attempts:
+            attempt = attempts[-1]
+        if attempt is None:
+            self.state.data.current_attempt_preview = ""
+            self.state.data.current_attempt_preview_item_id = item.item_id
+            self.state.data.current_attempt_preview_attempt_id = ""
+            return
+
+        self.state.data.current_attempt_preview = (attempt.code or attempt.judge_feedback or "").strip()
+        self.state.data.current_attempt_preview_item_id = item.item_id
+        self.state.data.current_attempt_preview_attempt_id = attempt.attempt_id
+
     def _command_submit_current(self):
         task = self.state.queue.current_task
         if task is None:
@@ -657,7 +695,9 @@ class AppShell(App[None]):
                         max(current_index, 0),
                         len(self.state.queue.current_task.items) - 1,
                     )
-                self.state.set_center_index(ScreenMode.QUEUE, current_index)
+                group_index = select_queue_group_current_index(self.state)
+                self.state.set_center_index(ScreenMode.QUEUE, group_index if group_index is not None else current_index)
+            self._refresh_current_attempt_preview()
         elif self.state.center_view == ScreenMode.ATTEMPTS:
             current_index = select_attempt_current_index(self.state)
             if current_index is not None:
@@ -775,7 +815,7 @@ class AppShell(App[None]):
         return list(self.modal_panel.input_ids)
 
     def _is_form_page(self) -> bool:
-        return self.state.center_view in {ScreenMode.API_CONFIG, ScreenMode.PREFERENCES}
+        return self.state.center_view == ScreenMode.API_CONFIG
 
     def _is_form_editing(self) -> bool:
         return self._is_form_page() and self.state.modal_state is None and self.state.focus_region == "modal" and bool(self.active_form_input_id)
@@ -847,7 +887,7 @@ class AppShell(App[None]):
         self._focus_first_modal_input()
 
     def _save_modal_inputs(self) -> None:
-        if self.state.center_view not in {ScreenMode.API_CONFIG, ScreenMode.PREFERENCES}:
+        if self.state.center_view != ScreenMode.API_CONFIG:
             return
         api_key = ""
         solver_profile = ""
@@ -856,27 +896,12 @@ class AppShell(App[None]):
             api_key = self.query_one("#api-key-input", Input).value
         solver_profile = self.query_one("#solver-profile-input", Input).value
         queue_concurrency = self.query_one("#queue-concurrency-input", Input).value
-        if self.state.center_view == ScreenMode.API_CONFIG:
-            self.dispatcher.dispatch(
-                action(
-                    "onboarding.save_api_config.requested",
-                    api_key=api_key,
-                    solver_profile=solver_profile,
-                    queue_concurrency=queue_concurrency,
-                )
-            )
-            return
         self.dispatcher.dispatch(
             action(
-                "preferences.save.requested",
-                preferences=UserPreferences(
-                    submission_policy=self.state.preferences.submission_policy,
-                    retry_profile=self.state.preferences.retry_profile,
-                    skip_accepted=self.state.preferences.skip_accepted,
-                    solver_mode=self.state.preferences.solver_mode,
-                    solver_profile=solver_profile,
-                    queue_concurrency=queue_concurrency,
-                ),
+                "onboarding.save_api_config.requested",
+                api_key=api_key,
+                solver_profile=solver_profile,
+                queue_concurrency=queue_concurrency,
             )
         )
 
@@ -1011,13 +1036,9 @@ class AppShell(App[None]):
         elif event.input.id == "solver-profile-input":
             if self.state.center_view == ScreenMode.API_CONFIG:
                 self.dispatcher.dispatch(action("onboarding.solver_profile.changed", value=event.value))
-            elif self.state.center_view == ScreenMode.PREFERENCES:
-                self.dispatcher.dispatch(action("preferences.solver_profile.changed", value=event.value))
         elif event.input.id == "queue-concurrency-input":
             if self.state.center_view == ScreenMode.API_CONFIG:
                 self.dispatcher.dispatch(action("onboarding.queue_concurrency.changed", value=event.value))
-            elif self.state.center_view == ScreenMode.PREFERENCES:
-                self.dispatcher.dispatch(action("preferences.queue_concurrency.changed", value=event.value))
         else:
             return
 
@@ -1117,16 +1138,13 @@ class AppShell(App[None]):
                 return
             return
         if self.state.center_view == ScreenMode.PREFERENCES:
-            if row_id == "prefs-edit-solver":
-                self._enter_form_edit_mode("solver-profile-input")
+            if row_id == "settings-open-api":
+                self.dispatcher.dispatch(action("navigation.open_api_config"))
                 return
-            if row_id == "prefs-edit-queue":
-                self._enter_form_edit_mode("queue-concurrency-input")
+            if row_id == "settings-open-login":
+                self.dispatcher.dispatch(action("navigation.open_pta_login"))
                 return
-            if row_id == "prefs-save":
-                self._save_modal_inputs()
-                return
-            if row_id == "prefs-back":
+            if row_id == "settings-back":
                 self.action_escape_back()
                 return
             return
@@ -1164,8 +1182,6 @@ class AppShell(App[None]):
             if row_id == "queue-submit-current":
                 self.dispatcher.dispatch(action("queue.submit.requested"))
                 return
-            if row_id:
-                self.dispatcher.dispatch(action("attempts.open", item_index=self.state.center_index(ScreenMode.QUEUE)))
             return
         if self.state.center_view == ScreenMode.ATTEMPTS:
             return
@@ -1174,14 +1190,11 @@ class AppShell(App[None]):
         if self.state.modal_state is not None:
             return
         if self.state.center_view == ScreenMode.HOME:
-            if select_queue_lifecycle(self.state) in {"paused", "ready", "running", "failed"}:
-                self.dispatcher.dispatch(action("navigation.open_queue"))
-                return
             if self.state.selection_count() > 0:
                 self.dispatcher.dispatch(action("run.requested"))
             else:
-                row = self._current_center_row()
-                self._handle_home_row(row.row_id)
+                if select_queue_lifecycle(self.state) in {"paused", "ready", "running", "failed"}:
+                    self.dispatcher.dispatch(action("navigation.open_queue"))
             return
         if self.state.center_view == ScreenMode.QUEUE:
             if self.state.queue.current_task is None or self.state.queue.worker_active or self._queue_action_locked():
@@ -1202,6 +1215,8 @@ class AppShell(App[None]):
             return
         row = self._current_center_row()
         if self.state.center_view == ScreenMode.HOME:
+            if row.row_id and not row.disabled and not row.row_id.startswith("home-"):
+                self.dispatcher.dispatch(action("selection.toggle_set", set_id=row.row_id))
             return
         if self.state.center_view == ScreenMode.SETS and row.row_id:
             self.dispatcher.dispatch(action("selection.toggle_set", set_id=row.row_id))
@@ -1225,6 +1240,9 @@ class AppShell(App[None]):
         self._rebuild_all()
 
     def action_clear_or_queue_control(self) -> None:
+        if self.state.center_view == ScreenMode.HOME:
+            self.dispatcher.dispatch(action("selection.clear"))
+            return
         if self.state.center_view in {ScreenMode.SETS, ScreenMode.PROBLEMS, ScreenMode.REVIEW_SELECTION}:
             self.dispatcher.dispatch(action("selection.clear"))
             return
@@ -1300,35 +1318,14 @@ class AppShell(App[None]):
             self.dispatcher.dispatch(action("attempts.detail_mode.set", mode="prompt"))
 
     def _handle_home_row(self, row_id: str) -> None:
-        if row_id == "home-open-api":
-            self.dispatcher.dispatch(action("onboarding.open_api_config"))
-            return
-        if row_id == "home-open-login":
-            self.dispatcher.dispatch(action("auth.login_prompt.open"))
-            return
-        if row_id == "home-open-sets":
-            if not self._api_ready():
-                self.dispatcher.dispatch(action("navigation.open_api_config"))
-                return
-            if not self._pta_ready():
-                self.dispatcher.dispatch(action("navigation.open_pta_login"))
-                return
-            if select_problem_set_cards(self.state) is None:
-                self.dispatcher.dispatch(
-                    action(
-                        "problem_sets.refresh.requested",
-                        return_view=ScreenMode.HOME,
-                        return_set_id=self.state.current_problem_set_id,
-                    )
-                )
-                return
-            self.dispatcher.dispatch(action("navigation.open_sets"))
-            return
         if row_id == "home-open-queue":
             self.dispatcher.dispatch(action("navigation.open_queue"))
             return
         if row_id == "home-open-preferences":
             self.dispatcher.dispatch(action("preferences.open"))
+            return
+        if row_id and not row_id.startswith("home-"):
+            self.dispatcher.dispatch(action("selection.toggle_set", set_id=row_id))
             return
 
     def _api_ready(self) -> bool:

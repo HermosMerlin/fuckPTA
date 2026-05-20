@@ -616,6 +616,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.queue.pause_requested = False
         next_state.data.attempts_for_current_item = []
         next_state.data.attempt_list_snapshot = None
+        next_state.data.current_attempt_preview = ""
+        next_state.data.current_attempt_preview_item_id = ""
+        next_state.data.current_attempt_preview_attempt_id = ""
         for set_id, problems in dict(payload.get("missing_cache", {})).items():
             next_state.data.problem_cache[set_id] = list(problems)
         next_state.center_view = ScreenMode.QUEUE
@@ -661,6 +664,8 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             "cancelled": QueueLifecycle.CANCELLED,
             "failed": QueueLifecycle.FAILED,
         }.get(task.status, QueueLifecycle.RUNNING)
+        next_state.data.attempts_for_current_item = []
+        next_state.data.attempt_list_snapshot = None
         next_state.center_view = ScreenMode.QUEUE
         next_state.set_center_index(ScreenMode.QUEUE, _sync_queue_task_index(task, queue_snapshot))
         next_state.focus_region = "center"

@@ -139,6 +139,9 @@ class DataState:
     problem_cache: dict[str, list[ProblemSummary]] = field(default_factory=dict)
     recent_tasks: list[TaskRun] = field(default_factory=list)
     attempts_for_current_item: list[AttemptRecord] = field(default_factory=list)
+    current_attempt_preview: str = ""
+    current_attempt_preview_item_id: str = ""
+    current_attempt_preview_attempt_id: str = ""
     problem_load_state_by_set: dict[str, str] = field(default_factory=dict)
     problem_load_error_by_set: dict[str, str] = field(default_factory=dict)
     loading_problem_set_id: str = ""

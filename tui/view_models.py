@@ -159,6 +159,34 @@ def select_queue_lifecycle(state) -> str:
     return str(getattr(task, "status", "") or "")
 
 
+def select_queue_group_current_index(state) -> int | None:
+    task = getattr(getattr(state, "queue", None), "current_task", None)
+    if task is None:
+        return None
+    items = list(getattr(task, "items", []) or [])
+    if not items:
+        return None
+
+    current_item_index = select_queue_current_index(state)
+    if current_item_index is None:
+        current_item_index = 0
+    current_item_index = min(max(current_item_index, 0), len(items) - 1)
+
+    ordered_set_ids: list[str] = []
+    current_set_id = "__ungrouped__"
+    for index, item in enumerate(items):
+        problem = read_value(item, "problem", default=None)
+        set_id = str(read_value(problem, "problem_set_id", default="") or "").strip() or "__ungrouped__"
+        if set_id not in ordered_set_ids:
+            ordered_set_ids.append(set_id)
+        if index == current_item_index:
+            current_set_id = set_id
+
+    if current_set_id not in ordered_set_ids:
+        return 0 if ordered_set_ids else None
+    return ordered_set_ids.index(current_set_id)
+
+
 def select_attempt_current_index(state) -> int | None:
     snapshot = select_attempt_list_snapshot(state)
     if snapshot is not None:

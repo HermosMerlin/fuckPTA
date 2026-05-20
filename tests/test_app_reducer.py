@@ -528,6 +528,20 @@ class ReducerTests(unittest.TestCase):
         next_state, _ = reduce(state, action("navigation.back"))
         self.assertEqual(next_state.center_view, "home")
 
+    def test_queue_event_clears_stale_attempt_buffers(self) -> None:
+        state = AppState()
+        state.data.attempts_for_current_item = [
+            AttemptRecord.new("task-1", "item-1", 1, "conservative", "prompt", "code")
+        ]
+        state.data.attempt_list_snapshot = make_attempt_snapshot(selected_index=0, attempt_count=1)
+        task = make_task()
+        queue_snapshot = make_queue_snapshot("Event Snapshot")
+
+        next_state, _ = reduce(state, action("queue.event", task=task, queue_snapshot=queue_snapshot, message="paused"))
+
+        self.assertEqual(next_state.data.attempts_for_current_item, [])
+        self.assertIsNone(next_state.data.attempt_list_snapshot)
+
 
 if __name__ == "__main__":
     unittest.main()

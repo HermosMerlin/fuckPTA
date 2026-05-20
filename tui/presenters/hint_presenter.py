@@ -23,17 +23,19 @@ def present_hint(state) -> str:
         return "启动中，请稍候。"
 
     if state.center_view == ScreenMode.HOME:
-        return "↑↓ 选择，Enter 进入，Esc 返回。"
-    if state.center_view in {ScreenMode.API_CONFIG, ScreenMode.PREFERENCES}:
-        return "↑↓ 选择字段，Enter 编辑或保存，Esc 返回。"
+        return "↑↓ 选择题单，Enter 选中/取消，Space 开始执行，P 设置。"
+    if state.center_view == ScreenMode.PREFERENCES:
+        return "↑↓ 选择入口，Enter 打开，Esc 返回首页。"
+    if state.center_view == ScreenMode.API_CONFIG:
+        return "↑↓ 选择字段，Enter 编辑或保存，Esc 返回设置页。"
     if state.center_view == ScreenMode.PTA_LOGIN:
-        return "↑↓ 选择动作，Enter 执行，Esc 返回。"
+        return "↑↓ 选择动作，Enter 执行，Esc 返回设置页。"
     if state.center_view == ScreenMode.SETS:
-        return "↑↓ 选择题集，Enter 进入，Esc 返回。"
+        return "兼容页：Esc 返回首页。"
     if state.center_view == ScreenMode.PROBLEMS:
-        return "↑↓ 选择题目，Enter 选择或取消，Esc 返回。"
+        return "兼容页：Esc 返回首页。"
     if state.center_view == ScreenMode.QUEUE:
-        return "↑↓ 选择队列项，Enter 查看，Esc 返回。"
+        return "↑↓ 选择题单分组，Space 继续/开始，X 暂停，Esc 返回首页。"
     if state.center_view == ScreenMode.ATTEMPTS:
-        return "↑↓ 选择记录，Esc 返回。"
+        return "旧尝试页兼容模式，Esc 返回执行工作台。"
     return ""
