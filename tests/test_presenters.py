@@ -97,69 +97,71 @@ def make_task() -> TaskRun:
     return TaskRun.new(mode="single", title="Demo", items=items, preferences=UserPreferences())
 
 
-def make_queue_snapshot() -> QueueSnapshot:
+def make_queue_snapshot(current_index: int = 2) -> QueueSnapshot:
+    items = [
+        QueueItemView(
+            item_id="item-1",
+            problem_id="p-1",
+            label="A",
+            title="Alpha",
+            status="accepted",
+            status_badge="Accepted",
+            stage="done",
+            stage_label="Done",
+            next_action_label="",
+            attempt_count=1,
+            blocking_issue_kind="",
+            is_current=current_index == 0,
+            accepted=True,
+        ),
+        QueueItemView(
+            item_id="item-2",
+            problem_id="p-2",
+            label="B",
+            title="Beta",
+            status="review_ready",
+            status_badge="Ready",
+            stage="review_ready",
+            stage_label="Ready",
+            next_action_label="submit_current",
+            attempt_count=1,
+            blocking_issue_kind="",
+            is_current=current_index == 1,
+            accepted=False,
+        ),
+        QueueItemView(
+            item_id="item-3",
+            problem_id="p-3",
+            label="C",
+            title="Gamma",
+            status="running",
+            status_badge="Running",
+            stage="generating",
+            stage_label="Generating",
+            next_action_label="resume",
+            attempt_count=2,
+            blocking_issue_kind="",
+            is_current=current_index == 2,
+            accepted=False,
+        ),
+    ]
+    current_item = items[max(0, min(current_index, len(items) - 1))]
     return QueueSnapshot(
         task_id="task-1",
         lifecycle="paused",
         title="Snapshot Queue",
         summary=QueueSummary(total=3, accepted=1, failed=1, skipped=0, pending=1, running=0),
         current=CurrentRunState(
-            item_id="item-3",
-            problem_label="C",
-            problem_title="Gamma",
-            stage="generating",
-            stage_label="Generating",
-            status="running",
-            next_action_label="resume",
-            attempt_count=2,
+            item_id=current_item.item_id,
+            problem_label=current_item.label,
+            problem_title=current_item.title,
+            stage=current_item.stage,
+            stage_label=current_item.stage_label,
+            status=current_item.status,
+            next_action_label=current_item.next_action_label,
+            attempt_count=current_item.attempt_count,
         ),
-        items=[
-            QueueItemView(
-                item_id="item-1",
-                problem_id="p-1",
-                label="A",
-                title="Alpha",
-                status="accepted",
-                status_badge="Accepted",
-                stage="done",
-                stage_label="Done",
-                next_action_label="",
-                attempt_count=1,
-                blocking_issue_kind="",
-                is_current=False,
-                accepted=True,
-            ),
-            QueueItemView(
-                item_id="item-2",
-                problem_id="p-2",
-                label="B",
-                title="Beta",
-                status="review_ready",
-                status_badge="Ready",
-                stage="review_ready",
-                stage_label="Ready",
-                next_action_label="submit_current",
-                attempt_count=1,
-                blocking_issue_kind="",
-                is_current=False,
-                accepted=False,
-            ),
-            QueueItemView(
-                item_id="item-3",
-                problem_id="p-3",
-                label="C",
-                title="Gamma",
-                status="running",
-                status_badge="Running",
-                stage="generating",
-                stage_label="Generating",
-                next_action_label="resume",
-                attempt_count=2,
-                blocking_issue_kind="",
-                is_current=True,
-                accepted=False,
-            ),
-        ],
+        items=items,
         available_actions=["submit_current", "view_attempts"],
         last_message="queue message",
     )
@@ -205,7 +207,7 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(modal.title, "设置")
         self.assertEqual(modal.input_ids, ())
 
-    def test_queue_panel_groups_items_by_problem_set(self) -> None:
+    def test_queue_panel_lists_items_directly(self) -> None:
         state = AppState()
         state.center_view = "queue"
         state.queue.current_task = make_task()
@@ -214,9 +216,9 @@ class PresenterTests(unittest.TestCase):
 
         rows = present_center_rows(state)
 
-        self.assertEqual([row.row_id for row in rows], ["queue-group:set-1", "queue-group:set-2"])
-        self.assertIn("通过 1", rows[0].prompt)
-        self.assertIn("未通过 1", rows[1].prompt)
+        self.assertEqual([row.row_id for row in rows], ["queue-item:0", "queue-item:1", "queue-item:2"])
+        self.assertIn("A Alpha", rows[0].prompt)
+        self.assertIn("> C Gamma", rows[2].prompt)
 
     def test_queue_right_panel_shows_summary_and_ai_preview(self) -> None:
         state = AppState()
@@ -229,11 +231,38 @@ class PresenterTests(unittest.TestCase):
 
         panel = present_right_panel(state)
 
+        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-primary", "queue-action-pause"])
+        self.assertEqual(panel.supplement_title, "快捷操作")
+        self.assertIn("Space", panel.supplement_rows[0].prompt)
         self.assertIn("当前题目：C Gamma", panel.detail_body)
         self.assertIn("AI 生成片段", panel.detail_body)
         self.assertIn("return 42", panel.detail_body)
         self.assertIn("通过：1", panel.status_body)
         self.assertIn("未通过：1", panel.status_body)
+
+    def test_queue_right_panel_shows_submit_action_for_review_ready_item(self) -> None:
+        state = AppState()
+        state.center_view = "queue"
+        state.queue.current_task = make_task()
+        state.queue.current_task.current_index = 1
+        state.queue.current_task.items[1].last_attempt_id = "attempt-ready"
+
+        panel = present_right_panel(state)
+
+        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-primary", "queue-action-submit", "queue-action-pause"])
+
+    def test_queue_right_panel_prefers_selected_task_item_over_stale_snapshot(self) -> None:
+        state = AppState()
+        state.center_view = "queue"
+        state.queue.current_task = make_task()
+        state.queue.current_task.current_index = 2
+        state.queue.snapshot = make_queue_snapshot(current_index=1)
+
+        panel = present_right_panel(state)
+
+        self.assertIn("当前题目：C Gamma", panel.detail_body)
+        self.assertNotIn("当前题目：B Problem 2", panel.detail_body)
+        self.assertEqual([row.row_id for row in panel.supplement_rows], ["queue-action-primary", "queue-action-pause"])
 
     def test_right_panel_home_is_information_only(self) -> None:
         state = AppState()
@@ -252,6 +281,7 @@ class PresenterTests(unittest.TestCase):
 
         state.center_view = "queue"
         self.assertIn("X 暂停", present_hint(state))
+        self.assertIn("选择题目", present_hint(state))
 
         state.center_view = "preferences"
         self.assertIn("Enter 打开", present_hint(state))

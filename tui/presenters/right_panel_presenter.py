@@ -21,15 +21,27 @@ def present_right_panel(state) -> RightPanelViewModel:
     return RightPanelViewModel(
         detail_title=_detail_title(state),
         detail_body=_non_empty_block(_detail_body(state), _default_detail(state)),
-        supplement_title="设置入口",
-        supplement_rows=[],
+        supplement_title=_supplement_title(state),
+        supplement_rows=present_right_rows(state),
         status_title=_status_title(state),
         status_body=_non_empty_block(_status_body(state), _default_status(state)),
     )
 
 
 def present_right_rows(state) -> list[ListRow]:
+    if state.center_view == ScreenMode.QUEUE:
+        rows = [ListRow("Space 继续队列 / 提交当前题", row_id="queue-action-primary", disabled=True)]
+        if _queue_submit_available(state):
+            rows.append(ListRow("S 提交当前版本", row_id="queue-action-submit", disabled=True))
+        rows.append(ListRow("X 暂停队列", row_id="queue-action-pause", disabled=True))
+        return rows
     return []
+
+
+def _supplement_title(state) -> str:
+    if state.center_view == ScreenMode.QUEUE:
+        return "快捷操作"
+    return "设置入口"
 
 
 def present_detail_body(state) -> str:
@@ -92,16 +104,21 @@ def _detail_body(state) -> str:
 
 
 def _queue_detail_body(state) -> str:
-    snapshot = select_queue_snapshot(state)
-    current = read_value(snapshot, "current", default=None) if snapshot is not None else None
-    task = state.queue.current_task
-    current_item = task.current_item() if task is not None else None
-
-    label = str(read_value(current, "problem_label", default=getattr(getattr(current_item, "problem", None), "label", "")) or "").strip()
-    title = str(read_value(current, "problem_title", default=getattr(getattr(current_item, "problem", None), "title", "")) or "").strip()
-    stage = localize_text(read_value(current, "stage_label", default=getattr(current_item, "current_stage_label", "")))
-    next_action = localize_text(read_value(current, "next_action_label", default=getattr(current_item, "next_action_label", "")))
-    attempts = read_value(current, "attempt_count", default=getattr(current_item, "attempt_count", 0))
+    current_item = _current_task_item(state)
+    if current_item is not None:
+        label = str(getattr(current_item.problem, "label", "") or "").strip()
+        title = str(getattr(current_item.problem, "title", "") or "").strip()
+        stage = localize_text(getattr(current_item, "current_stage_label", "") or getattr(current_item, "current_stage", ""))
+        next_action = localize_text(getattr(current_item, "next_action_label", ""))
+        attempts = getattr(current_item, "attempt_count", 0)
+    else:
+        snapshot = select_queue_snapshot(state)
+        current = read_value(snapshot, "current", default=None) if snapshot is not None else None
+        label = str(read_value(current, "problem_label", default="") or "").strip()
+        title = str(read_value(current, "problem_title", default="") or "").strip()
+        stage = localize_text(read_value(current, "stage_label", default=""))
+        next_action = localize_text(read_value(current, "next_action_label", default=""))
+        attempts = read_value(current, "attempt_count", default=0)
     preview = _attempt_preview(state)
 
     lines = []
@@ -115,6 +132,23 @@ def _queue_detail_body(state) -> str:
     if preview:
         lines.extend(["", "AI 生成片段：", preview])
     return _body(*lines)
+
+
+def _queue_submit_available(state) -> bool:
+    item = _current_task_item(state)
+    if item is not None:
+        return bool(getattr(item, "last_attempt_id", "") and getattr(item, "status", "") == "review_ready")
+
+    snapshot = select_queue_snapshot(state)
+    current = read_value(snapshot, "current", default=None) if snapshot is not None else None
+    status = str(read_value(current, "status", default="") or "")
+    next_action = str(read_value(current, "next_action_label", default="") or "")
+    return status == "review_ready" or next_action == "submit_current"
+
+
+def _current_task_item(state):
+    task = state.queue.current_task
+    return task.current_item() if task is not None else None
 
 
 def _status_body(state) -> str:
