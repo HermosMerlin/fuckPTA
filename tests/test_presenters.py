@@ -297,6 +297,22 @@ class PresenterTests(unittest.TestCase):
 
         self.assertNotIn("stale code from another item", panel.detail_body)
 
+    def test_queue_right_panel_does_not_show_stale_attempt_list_preview(self) -> None:
+        state = AppState()
+        state.center_view = "queue"
+        state.queue.current_task = make_task()
+        state.queue.current_task.current_index = 0
+        stale_attempt = make_attempt(1, "STALE_OTHER_ITEM_CODE")
+        stale_attempt.item_id = state.queue.current_task.items[2].item_id
+        state.data.current_attempt_preview = ""
+        state.data.current_attempt_preview_item_id = state.queue.current_task.items[0].item_id
+        state.data.current_attempt_preview_attempt_id = ""
+        state.data.attempts_for_current_item = [stale_attempt]
+
+        panel = present_right_panel(state)
+
+        self.assertNotIn("STALE_OTHER_ITEM_CODE", panel.detail_body)
+
     def test_right_panel_home_is_information_only(self) -> None:
         state = AppState()
         state.ui.health_snapshot = make_health_snapshot(api_state="missing", pta_state="missing")

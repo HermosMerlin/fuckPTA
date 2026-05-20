@@ -237,10 +237,9 @@ def _queue_lifecycle(state) -> str:
 def _attempt_preview(state) -> str:
     data = getattr(state, "data", None)
     current_item = _current_task_item(state)
-    preview = ""
     if _preview_matches_item(data, current_item):
         preview = str(getattr(data, "current_attempt_preview", "") or "").strip()
-    if not preview:
+    else:
         task = state.queue.current_task
         current_item = task.current_item() if current_item is None and task is not None else current_item
         preview = _latest_attempt_code_for_item(state, current_item)
@@ -265,7 +264,12 @@ def _preview_matches_item(data, item) -> bool:
 def _latest_attempt_code_for_item(state, item) -> str:
     if item is None:
         return ""
-    attempts = list(getattr(getattr(state, "data", None), "attempts_for_current_item", []) or [])
+    item_id = str(getattr(item, "item_id", "") or "")
+    attempts = [
+        attempt
+        for attempt in list(getattr(getattr(state, "data", None), "attempts_for_current_item", []) or [])
+        if str(getattr(attempt, "item_id", "") or "") == item_id
+    ]
     target_attempt_id = str(getattr(item, "last_attempt_id", "") or "")
     if target_attempt_id:
         for attempt in reversed(attempts):
