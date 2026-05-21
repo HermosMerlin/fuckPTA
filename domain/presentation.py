@@ -30,6 +30,14 @@ _STATUS_BADGES = {
     "unknown": "Unknown",
 }
 
+_NEGATIVE_ACCEPTED_MARKERS = (
+    "not accepted",
+    "partially accepted",
+    "partially correct",
+    "未通过",
+    "部分正确",
+)
+
 _QUEUE_ACTIONS = {
     "queued": ["start", "cancel"],
     "running": ["pause", "cancel"],
@@ -287,10 +295,13 @@ def status_badge(status: str, accepted: bool = False, status_text: str = "") -> 
     normalized = (status or "").strip().lower().replace(" ", "_")
     if normalized in _STATUS_BADGES:
         return (_STATUS_BADGES[normalized], normalized)
-    if "accepted" in clean.lower():
-        return ("Accepted", "accepted")
-    if "wrong answer" in clean.lower():
+    lower_clean = clean.lower()
+    if any(marker in lower_clean for marker in _NEGATIVE_ACCEPTED_MARKERS):
         return ("Wrong Answer", "wrong_answer")
+    if "wrong answer" in lower_clean:
+        return ("Wrong Answer", "wrong_answer")
+    if "accepted" in lower_clean:
+        return ("Accepted", "accepted")
     return (clean, normalized or "unknown")
 
 

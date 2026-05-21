@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from app.state import AppState
 from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, SubmissionResult, TaskItem, TaskRun, UserPreferences
-from domain.presentation import ApiHealth, BrowserHealth, CurrentRunState, HealthSnapshot, ProblemSetCardModel, PtaHealth, QueueItemView, QueueSnapshot, QueueSummary, RuntimeHealth, UiError
+from domain.presentation import ApiHealth, BrowserHealth, CurrentRunState, HealthSnapshot, ProblemSetCardModel, PtaHealth, QueueItemView, QueueSnapshot, QueueSummary, RuntimeHealth, UiError, build_problem_card
 from tui.presenters.center_panel_presenter import present_center_panel, present_center_rows
 from tui.presenters.hint_presenter import present_hint
 from tui.presenters.modal_presenter import present_modal
@@ -242,6 +242,23 @@ class PresenterTests(unittest.TestCase):
         self.assertIn("return 42", panel.detail_body)
         self.assertIn("进度：1/3 通过", panel.status_body)
         self.assertIn("1 未过", panel.status_body)
+
+    def test_problem_card_does_not_render_partial_accepted_as_accepted(self) -> None:
+        for status_text in ("Partially Accepted", "Not Accepted", "部分正确", "未通过"):
+            with self.subTest(status_text=status_text):
+                problem = ProblemSummary(
+                    problem_id="p-1",
+                    label="A",
+                    title="Alpha",
+                    url="https://example.com/p-1",
+                    status_text=status_text,
+                    accepted=False,
+                )
+
+                card = build_problem_card(problem)
+
+                self.assertEqual(card.status_badge, "wrong_answer")
+                self.assertEqual(card.display_status, "Wrong Answer")
 
     def test_queue_right_panel_shows_submit_action_for_review_ready_item(self) -> None:
         state = AppState()
