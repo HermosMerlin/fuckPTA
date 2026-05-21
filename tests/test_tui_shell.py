@@ -468,6 +468,54 @@ if TEXTUAL_AVAILABLE:
                 self.assertEqual(store.load_attempts_calls, [])
                 self.assertEqual(app.state.data.current_attempt_preview_item_id, task.items[0].item_id)
 
+        async def test_queue_tick_refreshes_live_worker_progress(self) -> None:
+            task = make_task()
+            task.current_index = 2
+            task.items[2].status = "running"
+            task.items[2].attempt_count = 2
+            app = self.build_app(FakeStore(task=task))
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.worker_active = True
+                app.state.queue.lifecycle = "running"
+                app.state.center_view = "queue"
+                app._rebuild_all()
+                self.assertIn("运行中", app.center_rows[2].prompt)
+
+                task.items[2].status = "accepted"
+                task.items[2].attempt_count = 3
+                app._tick_status_animation()
+                await pilot.pause()
+
+                self.assertIn("通过", app.center_rows[2].prompt)
+                self.assertIn("尝试 3", app.center_rows[2].prompt)
+
+        async def test_queue_tick_does_not_rebuild_idle_queue(self) -> None:
+            task = make_task()
+            task.current_index = 2
+            task.items[2].status = "running"
+            task.items[2].attempt_count = 2
+            app = self.build_app(FakeStore(task=task))
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                app.state.ui.health_snapshot = make_health_snapshot()
+                app.state.queue.current_task = task
+                app.state.queue.worker_active = False
+                app.state.queue.lifecycle = "paused"
+                app.state.center_view = "queue"
+                app._rebuild_all()
+                self.assertIn("运行中", app.center_rows[2].prompt)
+
+                task.items[2].status = "accepted"
+                task.items[2].attempt_count = 3
+                app._tick_status_animation()
+                await pilot.pause()
+
+                self.assertIn("运行中", app.center_rows[2].prompt)
+                self.assertIn("尝试 2", app.center_rows[2].prompt)
+
         async def test_queue_space_submits_review_ready_item(self) -> None:
             task = make_task()
             task.current_index = 1

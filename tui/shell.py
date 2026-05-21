@@ -352,6 +352,7 @@ class AppShell(App[None]):
         self.active_form_input_id: str | None = None
         self.right_highlight = 0
         self.queue_action_cooldown_until = 0.0
+        self.queue_refresh_signature: tuple[object, ...] | None = None
         self.list_signatures: dict[str, tuple[tuple[str, bool, str], ...]] = {}
 
     def compose(self) -> ComposeResult:
@@ -927,6 +928,47 @@ class AppShell(App[None]):
                 self.query_one("#status-bar", Static).update(present_status(self.state))
             except NoMatches:
                 return
+            self._refresh_live_queue_view()
+
+    def _refresh_live_queue_view(self) -> None:
+        if not self._live_queue_refresh_enabled():
+            self.queue_refresh_signature = None
+            return
+        signature = self._live_queue_signature()
+        if signature == self.queue_refresh_signature:
+            return
+        self.queue_refresh_signature = signature
+        self._rebuild_all()
+
+    def _live_queue_refresh_enabled(self) -> bool:
+        return bool(
+            self.state.center_view == ScreenMode.QUEUE
+            and self.state.queue.worker_active
+            and self.state.queue.current_task is not None
+        )
+
+    def _live_queue_signature(self) -> tuple[object, ...]:
+        task = self.state.queue.current_task
+        if task is None:
+            return ()
+        items = []
+        for item in task.items:
+            result = getattr(item, "last_result", None)
+            items.append(
+                (
+                    item.item_id,
+                    item.status,
+                    item.current_stage,
+                    item.current_stage_label,
+                    item.next_action_label,
+                    item.attempt_count,
+                    item.last_attempt_id,
+                    getattr(result, "kind", ""),
+                    getattr(result, "accepted", False),
+                    getattr(result, "summary", ""),
+                )
+            )
+        return (task.task_id, task.status, task.current_index, self.state.queue.lifecycle, tuple(items))
 
     def _current_center_row(self) -> ListRow:
         if not self.center_rows:
