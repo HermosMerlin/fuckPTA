@@ -198,7 +198,8 @@ def _home_status_body(state, snapshot: object | None) -> str:
 
 def _queue_status_body(state, snapshot: object | None) -> str:
     queue_snapshot = select_queue_snapshot(state)
-    summary = read_value(queue_snapshot, "summary", default=None) if queue_snapshot is not None else None
+    current_task = state.queue.current_task
+    summary = None if _use_live_queue_summary(state) else read_value(queue_snapshot, "summary", default=None) if queue_snapshot is not None else None
     lifecycle = localize_text(_queue_lifecycle(state))
 
     lines = [f"队列：{lifecycle}"]
@@ -209,17 +210,21 @@ def _queue_status_body(state, snapshot: object | None) -> str:
             f" | {read_value(summary, 'failed', default=0)} 未过"
             f" | {read_value(summary, 'pending', default=0)} 等待"
         )
-    elif state.queue.current_task is not None:
-        counts = state.queue.current_task.counts()
+    elif current_task is not None:
+        counts = current_task.counts()
         lines.append(
             "进度："
-            f"{counts['accepted']}/{len(state.queue.current_task.items)} 通过"
+            f"{counts['accepted']}/{len(current_task.items)} 通过"
             f" | {counts['failed']} 未过"
             f" | {counts['pending']} 等待"
         )
     if state.message:
         lines.append(f"提示：{localize_text(state.message)}")
     return _body(*lines)
+
+
+def _use_live_queue_summary(state) -> bool:
+    return bool(getattr(getattr(state, "queue", None), "worker_active", False) and getattr(state.queue, "current_task", None) is not None)
 
 
 def _queue_lifecycle(state) -> str:

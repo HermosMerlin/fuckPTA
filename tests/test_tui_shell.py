@@ -478,6 +478,7 @@ if TEXTUAL_AVAILABLE:
                 await pilot.pause()
                 app.state.ui.health_snapshot = make_health_snapshot()
                 app.state.queue.current_task = task
+                app.state.queue.snapshot = make_queue_snapshot()
                 app.state.queue.worker_active = True
                 app.state.queue.lifecycle = "running"
                 app.state.center_view = "queue"
@@ -491,6 +492,9 @@ if TEXTUAL_AVAILABLE:
 
                 self.assertIn("通过", app.center_rows[2].prompt)
                 self.assertIn("尝试 3", app.center_rows[2].prompt)
+                status_body = str(app.query_one("#right-status-body").content)
+                self.assertIn("进度：2/3 通过", status_body)
+                self.assertIn("0 未过", status_body)
 
         async def test_queue_tick_does_not_rebuild_idle_queue(self) -> None:
             task = make_task()

@@ -260,6 +260,23 @@ class PresenterTests(unittest.TestCase):
                 self.assertEqual(card.status_badge, "wrong_answer")
                 self.assertEqual(card.display_status, "Wrong Answer")
 
+    def test_queue_right_panel_uses_live_progress_while_worker_active(self) -> None:
+        state = AppState()
+        state.center_view = "queue"
+        state.queue.lifecycle = "running"
+        state.queue.worker_active = True
+        state.ui.health_snapshot = make_health_snapshot()
+        task = make_task()
+        task.current_index = 2
+        task.items[2].status = "accepted"
+        state.queue.current_task = task
+        state.queue.snapshot = make_queue_snapshot()
+
+        panel = present_right_panel(state)
+
+        self.assertIn("进度：2/3 通过", panel.status_body)
+        self.assertIn("0 未过", panel.status_body)
+
     def test_queue_right_panel_shows_submit_action_for_review_ready_item(self) -> None:
         state = AppState()
         state.center_view = "queue"
