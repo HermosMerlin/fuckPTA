@@ -29,11 +29,13 @@ class FakeStore:
 class FakePtaService:
     def __init__(self) -> None:
         self.rows_by_set = {"set-1": []}
+        self.fetch_problem_calls: list[str] = []
 
     def fetch_problem_sets(self):
         return []
 
     def fetch_problems(self, set_id: str):
+        self.fetch_problem_calls.append(set_id)
         return self.rows_by_set.get(set_id, [])
 
     def collect_page_samples(self, set_id: str = "", problem_url: str = ""):
@@ -326,22 +328,50 @@ class QueueUseCaseTests(unittest.TestCase):
                 preferences=UserPreferences(),
             )
 
-    def test_prepare_run_uses_cached_subset(self) -> None:
+    def test_prepare_run_refetches_subset_and_uses_fresh_status(self) -> None:
         workflow = WorkflowEngine(FakeStore())
-        usecase = QueueUseCase(workflow, FakePtaService())
-        problem_set = ProblemSetSummary(problem_set_id="set-1", name="One", url="https://example.com/set-1")
-        problems = [
-            ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a"),
-            ProblemSummary(problem_id="p-2", label="B", title="Beta", url="https://example.com/b"),
+        service = FakePtaService()
+        service.rows_by_set["set-1"] = [
+            type(
+                "Row",
+                (),
+                {
+                    "label": "A",
+                    "title": "Fresh Alpha",
+                    "row_index": 0,
+                    "url": "p-1",
+                    "status_text": "Accepted",
+                    "accepted": True,
+                },
+            )(),
+            type(
+                "Row",
+                (),
+                {
+                    "label": "B",
+                    "title": "Fresh Beta",
+                    "row_index": 1,
+                    "url": "p-2",
+                    "status_text": "Accepted",
+                    "accepted": True,
+                },
+            )(),
         ]
+        usecase = QueueUseCase(workflow, service)
+        problem_set = ProblemSetSummary(problem_set_id="set-1", name="One", url="https://example.com/set-1")
+        stale_problems = [ProblemSummary(problem_id="p-2", label="B", title="Stale Beta", url="p-2", accepted=False)]
         prepared = usecase.prepare_run(
             SelectionSnapshot(full_set_ids=[], subset_problem_ids={"set-1": ["p-2"]}),
             problem_sets=[problem_set],
-            problem_cache={"set-1": problems},
+            problem_cache={"set-1": stale_problems},
             preferences=UserPreferences(),
         )
         self.assertEqual(prepared.problem_count, 1)
+        self.assertEqual(service.fetch_problem_calls, ["set-1"])
         self.assertEqual(prepared.task.items[0].problem.problem_id, "p-2")
+        self.assertEqual(prepared.task.items[0].problem.title, "Fresh Beta")
+        self.assertTrue(prepared.task.items[0].problem.accepted)
+        self.assertEqual(prepared.missing_cache["set-1"][1].title, "Fresh Beta")
 
     def test_run_queue_returns_execution_plan_with_concurrency(self) -> None:
         workflow = FakeWorkflow()

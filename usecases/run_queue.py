@@ -39,15 +39,13 @@ class QueueUseCase:
         problem_cache: dict[str, list[ProblemSummary]],
         preferences: UserPreferences,
     ) -> PreparedRun:
-        cache: dict[str, list[ProblemSummary]] = {key: list(value) for key, value in problem_cache.items()}
-        missing: dict[str, list[ProblemSummary]] = {}
+        cache: dict[str, list[ProblemSummary]] = {}
+        fetched: dict[str, list[ProblemSummary]] = {}
         for set_id in snapshot.set_ids:
-            if set_id in cache:
-                continue
             rows = self.pta_service.fetch_problems(set_id)
             problems = [self.workflow.problem_from_row(row, problem_set_id=set_id) for row in rows]
             cache[set_id] = problems
-            missing[set_id] = problems
+            fetched[set_id] = problems
 
         ordered: list[ProblemSummary] = []
         for set_id in snapshot.set_ids:
@@ -75,7 +73,7 @@ class QueueUseCase:
             )
 
         return PreparedRun(
-            missing_cache=missing,
+            missing_cache=fetched,
             task=task,
             set_count=len(snapshot.set_ids),
             problem_count=len(ordered),
