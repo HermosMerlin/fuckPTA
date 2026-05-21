@@ -264,6 +264,17 @@ if TEXTUAL_AVAILABLE:
                 await pilot.pause()
                 self.assertEqual(app.state.center_view, "home")
 
+        async def test_startup_ignores_stored_queue_progress(self) -> None:
+            task = make_task()
+            task.status = "paused"
+            task.current_index = 1
+            app = self.build_app(FakeStore(task=task))
+            async with app.run_test(size=(120, 36)) as pilot:
+                await pilot.pause()
+                self.assertIsNone(app.state.queue.current_task)
+                self.assertEqual(app.state.queue_state, "idle")
+                self.assertEqual(app.state.data.recent_tasks, [])
+
         async def test_home_renders_problem_set_cards(self) -> None:
             app = self.build_app(FakeStore(problem_sets=[make_problem_set("set-1", "One")]))
             async with app.run_test(size=(120, 36)) as pilot:

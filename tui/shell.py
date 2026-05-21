@@ -320,16 +320,12 @@ class AppShell(App[None]):
         self.runner = BackgroundRunner()
 
         self.repo.clear_problem_set_cache()
-        current_task = self.repo.latest_unfinished_task() or self.repo.latest_task()
-        if current_task and current_task.status == "running":
-            current_task = self.workflow.pause_task(current_task)
-
         self.state = AppState()
         self.state.preferences = preferences
         self.state.sync_onboarding_preferences()
         self.state.data.problem_sets = []
-        self.state.data.recent_tasks = self.repo.list_tasks(limit=40)
-        self.state.queue.current_task = current_task
+        self.state.data.recent_tasks = []
+        self.state.queue.current_task = None
         self.state.current_problem_set_id = ""
         self.state.health = HealthState(
             pta_session_state="checking",
@@ -337,11 +333,6 @@ class AppShell(App[None]):
             model_name=config.AI_MODEL,
         )
         self.state.message = "界面启动中。"
-        if current_task is not None:
-            if current_task.status == "paused":
-                self.state.queue.lifecycle = QUEUE_PAUSED
-            elif current_task.status == "completed":
-                self.state.queue.lifecycle = "completed"
 
         self.dispatcher = AppDispatcher(self.state, reduce, command_handler=self._handle_command)
         self.dispatcher.subscribe(self._on_state_changed)
