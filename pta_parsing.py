@@ -593,17 +593,20 @@ class PTAPageParser:
     @staticmethod
     def text_looks_accepted(text: str) -> bool:
         lower = (text or "").lower()
-        return any(keyword in lower for keyword in ["accepted", "通过", "正确", "满分", "100"])
+        rejected = ("未通过", "部分正确", "not accepted", "partially accepted", "partially correct")
+        if any(keyword in lower for keyword in rejected):
+            return False
+        return any(keyword in lower for keyword in ["accepted", "通过", "答案正确", "满分"])
 
 
 class SubmissionResultNormalizer:
     RULES = (
-        ("accepted", ("accepted", "通过", "正确", "满分")),
+        ("wrong_answer", ("wrong answer", "答案错误", "未通过", "部分正确", "not accepted", "partially accepted", "partially correct")),
+        ("accepted", ("accepted", "通过", "答案正确", "满分")),
         ("compile_error", ("compile error", "compilation error", "编译错误", "编译失败")),
         ("runtime_error", ("runtime error", "segmentation fault", "segmentation", "运行错误", "段错误")),
         ("time_limit", ("time limit exceeded", "time limit", "tle", "超时")),
         ("format_error", ("presentation error", "format error", "格式错误", "输出格式")),
-        ("wrong_answer", ("wrong answer", "答案错误", "未通过", "部分正确")),
     )
 
     def normalize(self, source: str | SubmissionResultSnapshot) -> SubmissionVerdict:

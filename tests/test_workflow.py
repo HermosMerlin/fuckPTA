@@ -5,6 +5,7 @@ import unittest
 from app_models import AttemptRecord, ProblemSummary, SubmissionResult, TaskItem, TaskRun, UserPreferences
 from domain.ai_models import SolverResponse
 from infra.solver_service import ProblemMaterialBuilder
+from pta_parsing import PTAPageParser
 from pta_models import ProblemContent
 from workflow import WorkflowEngine, classify_submission_result
 
@@ -96,6 +97,30 @@ class WorkflowEngineTests(unittest.TestCase):
         result = classify_submission_result("Compile Error: missing semicolon")
         self.assertEqual(result.kind, "compile_error")
         self.assertFalse(result.accepted)
+
+    def test_classify_submission_result_rejects_partial_or_not_passed(self) -> None:
+        for text in ("部分正确 得分: 15/20", "未通过", "Partially Accepted"):
+            with self.subTest(text=text):
+                result = classify_submission_result(text)
+                self.assertEqual(result.kind, "wrong_answer")
+                self.assertFalse(result.accepted)
+
+    def test_classify_submission_result_accepts_full_pass_only(self) -> None:
+        for text in ("答案正确", "Accepted", "满分"):
+            with self.subTest(text=text):
+                result = classify_submission_result(text)
+                self.assertEqual(result.kind, "accepted")
+                self.assertTrue(result.accepted)
+
+    def test_problem_row_accepted_detection_rejects_partial_or_not_passed(self) -> None:
+        for text in ("部分正确 得分: 15/20", "未通过", "得分: 100/150", "Partially Accepted"):
+            with self.subTest(text=text):
+                self.assertFalse(PTAPageParser.text_looks_accepted(text))
+
+    def test_problem_row_accepted_detection_accepts_full_pass(self) -> None:
+        for text in ("答案正确", "Accepted", "满分"):
+            with self.subTest(text=text):
+                self.assertTrue(PTAPageParser.text_looks_accepted(text))
 
     def test_submit_failure_continues_to_next_item(self) -> None:
         store = FakeStore()
