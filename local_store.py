@@ -25,6 +25,8 @@ class LocalStore:
         self.attempts_dir = Path(config.ATTEMPTS_DIR)
         self.cache_dir = Path(config.CACHE_DIR)
         self.logs_dir = Path(config.LOGS_DIR)
+        self._tasks: dict[str, TaskRun] = {}
+        self._attempts: dict[tuple[str, str], AttemptRecord] = {}
         self.logger = self._build_logger()
 
     def _build_logger(self) -> logging.Logger:
@@ -71,24 +73,16 @@ class LocalStore:
 
     def save_task(self, task: TaskRun) -> TaskRun:
         task.touch()
-        self._write_json(self.task_path(task.task_id), asdict(task))
+        self._tasks[task.task_id] = TaskRun.from_dict(asdict(task))
         return task
 
     def load_task(self, task_id: str) -> TaskRun | None:
-        payload = self._read_json(self.task_path(task_id), None)
-        if not isinstance(payload, dict):
-            return None
-        return TaskRun.from_dict(payload)
+        task = self._tasks.get(task_id)
+        return TaskRun.from_dict(asdict(task)) if task is not None else None
 
     def list_tasks(self, limit: int = 20) -> list[TaskRun]:
-        tasks: list[TaskRun] = []
-        for path in sorted(self.tasks_dir.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True):
-            payload = self._read_json(path, None)
-            if isinstance(payload, dict):
-                tasks.append(TaskRun.from_dict(payload))
-            if len(tasks) >= limit:
-                break
-        return tasks
+        tasks = sorted(self._tasks.values(), key=lambda task: task.updated_at, reverse=True)
+        return [TaskRun.from_dict(asdict(task)) for task in tasks[:limit]]
 
     def list_unfinished_tasks(self, limit: int = 20) -> list[TaskRun]:
         return [
@@ -109,29 +103,18 @@ class LocalStore:
         return self.attempts_dir / task_id
 
     def save_attempt(self, attempt: AttemptRecord) -> AttemptRecord:
-        target = self.attempt_dir(attempt.task_id) / f"{attempt.attempt_id}.json"
-        self._write_json(target, asdict(attempt))
+        self._attempts[(attempt.task_id, attempt.attempt_id)] = AttemptRecord.from_dict(asdict(attempt))
         return attempt
 
     def load_attempts(self, task_id: str, item_id: str | None = None) -> list[AttemptRecord]:
-        target_dir = self.attempt_dir(task_id)
-        attempts: list[AttemptRecord] = []
-        for path in sorted(target_dir.glob("*.json"), key=lambda item: item.stat().st_mtime):
-            payload = self._read_json(path, None)
-            if not isinstance(payload, dict):
-                continue
-            attempt = AttemptRecord.from_dict(payload)
-            if item_id and attempt.item_id != item_id:
-                continue
-            attempts.append(attempt)
-        return attempts
+        attempts = [attempt for (stored_task_id, _), attempt in self._attempts.items() if stored_task_id == task_id]
+        if item_id:
+            attempts = [attempt for attempt in attempts if attempt.item_id == item_id]
+        return [AttemptRecord.from_dict(asdict(attempt)) for attempt in sorted(attempts, key=lambda attempt: attempt.version)]
 
     def load_attempt(self, task_id: str, attempt_id: str) -> AttemptRecord | None:
-        path = self.attempt_dir(task_id) / f"{attempt_id}.json"
-        payload = self._read_json(path, None)
-        if not isinstance(payload, dict):
-            return None
-        return AttemptRecord.from_dict(payload)
+        attempt = self._attempts.get((task_id, attempt_id))
+        return AttemptRecord.from_dict(asdict(attempt)) if attempt is not None else None
 
     def save_problem_set_cache(self, items: list[ProblemSetSummary]) -> None:
         self.clear_problem_set_cache()
