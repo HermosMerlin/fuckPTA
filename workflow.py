@@ -503,18 +503,22 @@ class WorkflowEngine:
         result = "\n".join(diff)
         return result or "版本间没有代码差异。"
 
-    def _generate_attempt(self, task: TaskRun, item: TaskItem, client) -> AttemptRecord:
+    def prepare_generation(self, task: TaskRun, item: TaskItem, client) -> None:
         if not self._ensure_problem_content(task, item, client):
             task.status = "paused"
             task.last_error = f"{item.problem.label} 题面加载失败。"
             self.set_item_stage(item, "failed", "题面加载失败", next_action="重试加载题面", blocking_issue_kind="problem_load_failed")
             raise RuntimeError("Problem content could not be loaded.")
 
+        self.set_item_stage(item, "generating", "正在调用 AI 生成代码", next_action="等待生成完成")
+        self.store.save_task(task)
+
+    def generate_prepared_attempt(self, task: TaskRun, item: TaskItem) -> AttemptRecord:
+
         attempts = self.store.load_attempts(task.task_id, item.item_id)
         previous_attempt = attempts[-1] if attempts else None
         previous_feedback = self._latest_feedback(previous_attempt)
         history = self._summarize_attempt_history(attempts)
-        self.set_item_stage(item, "generating", "正在调用 AI 生成代码", next_action="等待生成完成")
         request = SolverRequest(
             title=item.problem.title,
             material=self._solver_service().build_problem_material(
@@ -551,6 +555,10 @@ class WorkflowEngine:
             item.started_at = attempt.created_at
         item.touch()
         return attempt
+
+    def _generate_attempt(self, task: TaskRun, item: TaskItem, client) -> AttemptRecord:
+        self.prepare_generation(task, item, client)
+        return self.generate_prepared_attempt(task, item)
 
     @staticmethod
     def _summarize_history(history: Iterable[str], limit: int = 5) -> list[str]:

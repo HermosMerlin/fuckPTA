@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Callable
 
-from app_models import ProblemSetSummary, ProblemSummary, TaskRun, UserPreferences
+from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, TaskItem, TaskRun, UserPreferences
 from domain.models import SelectionSnapshot
 from domain.presentation import AttemptListSnapshot, QueueSnapshot, build_attempt_list_snapshot, build_queue_snapshot
 from infra.pta_service import PtaService
@@ -88,28 +89,115 @@ class QueueUseCase:
     ) -> QueueExecutionPlan:
         client = self.pta_service.workflow_client()
         task.preferences = preferences.normalized()
+        concurrency = max(1, task.preferences.queue_concurrency)
+        if concurrency > 1 and task.preferences.submission_policy == "auto_submit":
+            return self._run_auto_submit_pipeline(task, client, should_pause=should_pause, concurrency=concurrency)
+
         event = WorkflowEvent("队列已继续。", task, item=task.current_item())
         while True:
             if should_pause():
                 task = self.workflow.pause_task(task)
                 return QueueExecutionPlan(
                     event=WorkflowEvent("队列已暂停。", task, item=task.current_item()),
-                    concurrency=max(1, preferences.queue_concurrency),
+                    concurrency=concurrency,
                 )
             event = self.workflow.step_task(task, client)
             task = event.task
             if event.requires_review or event.queue_finished:
-                return QueueExecutionPlan(event=event, concurrency=max(1, preferences.queue_concurrency))
+                return QueueExecutionPlan(event=event, concurrency=concurrency)
             if should_pause():
                 task = self.workflow.pause_task(task)
                 return QueueExecutionPlan(
                     event=WorkflowEvent("队列已暂停。", task, item=task.current_item()),
-                    concurrency=max(1, preferences.queue_concurrency),
+                    concurrency=concurrency,
                 )
             if task.status in {"paused", "completed", "cancelled", "failed"}:
-                return QueueExecutionPlan(event=event, concurrency=max(1, preferences.queue_concurrency))
+                return QueueExecutionPlan(event=event, concurrency=concurrency)
             if task.preferences.submission_policy != "auto_submit":
-                return QueueExecutionPlan(event=event, concurrency=max(1, preferences.queue_concurrency))
+                return QueueExecutionPlan(event=event, concurrency=concurrency)
+
+    def _run_auto_submit_pipeline(
+        self,
+        task: TaskRun,
+        client,
+        *,
+        should_pause: Callable[[], bool],
+        concurrency: int,
+    ) -> QueueExecutionPlan:
+        task.status = "running"
+        event = WorkflowEvent("队列已继续。", task, item=task.current_item())
+        active: dict[Future[AttemptRecord], TaskItem] = {}
+
+        def advance() -> None:
+            self.workflow._advance_to_next_actionable(task)
+
+        def finish_completed(block: bool = False) -> None:
+            if not active:
+                return
+            done = wait(active.keys(), return_when=FIRST_COMPLETED if block else FIRST_COMPLETED, timeout=None if block else 0).done
+            for future in list(done):
+                item = active.pop(future)
+                future.result()
+                message = f"已为 {item.problem.label} 生成 v{item.attempt_count}。"
+                self.workflow._set_task_message(task, message)
+                self.workflow.store.save_task(task)
+
+        def schedule_ready_items() -> None:
+            advance()
+            scheduled = {item.item_id for item in active.values()}
+            for index in range(task.current_index, len(task.items)):
+                if len(active) >= concurrency:
+                    return
+                item = task.items[index]
+                if item.item_id in scheduled or item.status in {"generating", "review_ready", "accepted", "failed", "skipped"}:
+                    continue
+                if item.problem.accepted and task.preferences.skip_accepted and item.status == "pending":
+                    item.status = "skipped"
+                    item.skip_reason = "PTA 已标记为通过，已自动跳过。"
+                    self.workflow.set_item_stage(item, "skipped", "已跳过已通过题目", next_action="处理下一题")
+                    self.workflow.store.save_task(task)
+                    advance()
+                    continue
+                if item.status in {"pending", "retrying"}:
+                    self.workflow.prepare_generation(task, item, client)
+                    active[executor.submit(self.workflow.generate_prepared_attempt, task, item)] = item
+
+        with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="queue-ai") as executor:
+            while True:
+                finish_completed(block=False)
+                schedule_ready_items()
+                advance()
+
+                current = task.current_item()
+                if current is None:
+                    if active:
+                        finish_completed(block=True)
+                        continue
+                    task.status = "completed"
+                    message = "队列已完成。"
+                    self.workflow._set_task_message(task, message)
+                    self.workflow.store.save_task(task)
+                    return QueueExecutionPlan(WorkflowEvent(message, task, queue_finished=True), concurrency)
+
+                if should_pause():
+                    while active:
+                        finish_completed(block=True)
+                    paused = self.workflow.pause_task(task)
+                    return QueueExecutionPlan(WorkflowEvent("队列已暂停。", paused, item=paused.current_item()), concurrency)
+
+                if current.status == "review_ready":
+                    event = self.workflow.submit_current(task, client)
+                    task = event.task
+                    if event.queue_finished or task.status in {"paused", "completed", "cancelled", "failed"}:
+                        return QueueExecutionPlan(event, concurrency)
+                    continue
+
+                if current.status == "generating" or active:
+                    finish_completed(block=True)
+                    continue
+
+                if task.status in {"paused", "completed", "cancelled", "failed"}:
+                    return QueueExecutionPlan(event, concurrency)
 
     def submit_current(self, task: TaskRun) -> WorkflowEvent:
         client = self.pta_service.workflow_client()
