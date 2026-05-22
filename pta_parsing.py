@@ -84,6 +84,16 @@ PROBLEM_TEXT_TOKENS = (
     "内存",
 )
 
+_METADATA_PASTED_JUNK_RE = re.compile(
+    r"\s*[（(【\[]\s*(?:pasted|粘贴|已粘贴)\s*~?\s*\d*\s*(?:lines?|行)?\s*[）)】\]]\s*",
+    re.IGNORECASE,
+)
+
+_METADATA_NOISE_RE = re.compile(
+    r"\b(?:toggle\s+sidebar|active|history|pta|pintia|all\s*problem\s*sets?|problem\s*sets?|collect|favorite)\b|(?:题目集广场|全部题集|我的题集|收藏|返回|刷新)",
+    re.IGNORECASE,
+)
+
 
 @dataclass(slots=True)
 class HtmlNode:
@@ -119,23 +129,23 @@ class _TreeBuilder(HTMLParser):
         self.root = HtmlNode(tag="document", attrs={})
         self._stack: list[HtmlNode] = [self.root]
 
-    def handle_starttag(self, tag: str, attrs) -> None:  # type: ignore[override]
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         node = HtmlNode(tag=tag.lower(), attrs={key: value or "" for key, value in attrs}, parent=self._stack[-1])
         self._stack[-1].add_child(node)
         self._stack.append(node)
 
-    def handle_startendtag(self, tag: str, attrs) -> None:  # type: ignore[override]
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         node = HtmlNode(tag=tag.lower(), attrs={key: value or "" for key, value in attrs}, parent=self._stack[-1])
         self._stack[-1].add_child(node)
 
-    def handle_endtag(self, tag: str) -> None:  # type: ignore[override]
+    def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
         while len(self._stack) > 1:
             node = self._stack.pop()
             if node.tag == tag:
                 break
 
-    def handle_data(self, data: str) -> None:  # type: ignore[override]
+    def handle_data(self, data: str) -> None:
         if data:
             self._stack[-1].add_child(data)
 
@@ -154,6 +164,22 @@ def normalize_text(text: str) -> str:
     value = re.sub(r" *\n *", "\n", value)
     value = re.sub(r"\n{3,}", "\n\n", value)
     return value.strip()
+
+
+def _clean_problem_set_metadata_text(text: str) -> str:
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return ""
+    for _ in range(4):
+        updated = _METADATA_PASTED_JUNK_RE.sub(" ", cleaned)
+        updated = _METADATA_NOISE_RE.sub(" ", updated)
+        updated = re.sub(r"^[\s\-–—|/·•]+", "", updated).strip()
+        updated = re.sub(r"[\s\-–—|/·•]+$", "", updated).strip()
+        updated = re.sub(r"\s{2,}", " ", updated).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned
 
 
 def class_contains(node: HtmlNode, fragment: str) -> bool:
@@ -367,6 +393,11 @@ class PTAPageParser:
         context_text = self._read_candidate_context(node)
         score = self._score_problem_set_candidate(name, href, source_url, origin, context_text)
         metadata = self._derive_problem_set_metadata(name, context_text, source_url)
+        course_name = str(metadata["course_name"] or "")
+        teacher_name = str(metadata["teacher_name"] or "")
+        deadline = str(metadata["deadline"] or "")
+        problem_count = metadata["problem_count"] if isinstance(metadata["problem_count"], int) else None
+        status = str(metadata["status"] or "")
         return ProblemSetCandidate(
             id=problem_set_id,
             name=name,
@@ -376,11 +407,11 @@ class PTAPageParser:
             score=score,
             order=order,
             context=context_text[:160],
-            course_name=metadata["course_name"],
-            teacher_name=metadata["teacher_name"],
-            deadline=metadata["deadline"],
-            problem_count=metadata["problem_count"],
-            status=metadata["status"],
+            course_name=course_name,
+            teacher_name=teacher_name,
+            deadline=deadline,
+            problem_count=problem_count,
+            status=status,
         )
 
     def _extract_problem_set_candidate_from_link(
@@ -561,28 +592,83 @@ class PTAPageParser:
         context_text: str,
         source_url: str,
     ) -> dict[str, str | int | None]:
-        compact = " ".join((context_text or "").split())
-        deadline_match = re.search(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2})?)", compact)
+        local_context = self._problem_set_local_context(name, context_text)
+        compact = _clean_problem_set_metadata_text(" ".join(((local_context or context_text) or "").split()))
+        compact = self._strip_problem_set_context_prefix(compact, name)
+        compact = _clean_problem_set_metadata_text(compact)
+        name_compact = _clean_problem_set_metadata_text(" ".join((name or "").split()))
+        deadline_match = re.search(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2})?)", name_compact)
+        if deadline_match is None and local_context:
+            deadline_match = re.search(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2})?)", compact)
         problem_count_match = re.search(r"(\d+)\s*(?:题|道题|problems?)", compact, re.IGNORECASE)
-        status = "active" if "/problem-sets/active" in source_url else "history"
+        status: str = "active" if "/problem-sets/active" in source_url else "history"
         if any(keyword in compact.lower() for keyword in ["截止", "due", "deadline"]):
             status = "due"
-        course_name = ""
-        teacher_name = ""
+        course_name: str = ""
+        teacher_name: str = ""
+        problem_count: int | None = int(problem_count_match.group(1)) if problem_count_match else None
         parts = [part.strip() for part in re.split(r"[|/>-]+", compact) if part.strip()]
         if parts:
-            course_name = parts[0][:80]
+            course_name = _clean_problem_set_metadata_text(parts[0][:80])
         if len(parts) > 1:
-            teacher_name = parts[1][:80]
+            teacher_name = _clean_problem_set_metadata_text(parts[1][:80])
         if not course_name:
-            course_name = name[:80]
+            course_name = _clean_problem_set_metadata_text(name[:80])
         return {
             "course_name": course_name,
             "teacher_name": teacher_name,
             "deadline": deadline_match.group(1) if deadline_match else "",
-            "problem_count": int(problem_count_match.group(1)) if problem_count_match else None,
+            "problem_count": problem_count,
             "status": status,
         }
+
+    @classmethod
+    def _problem_set_local_context(cls, name: str, context_text: str) -> str:
+        lines = [line.strip() for line in normalize_text(context_text).splitlines() if line.strip()]
+        title = cls._problem_set_title_anchor(name)
+        title_key = cls._problem_set_context_key(title)
+        if not lines or not title_key:
+            return ""
+        for index, line in enumerate(lines):
+            line_key = cls._problem_set_context_key(line)
+            if line_key and (line_key == title_key or title_key in line_key or line_key in title_key):
+                return "\n".join(lines[index : index + 6])
+        return ""
+
+    @staticmethod
+    def _problem_set_title_anchor(name: str) -> str:
+        compact = " ".join((name or "").split()).strip()
+        if not compact:
+            return ""
+        parts = re.split(
+            r"\s*(?:关闭时间|开放时间|截止时间|提交时间|结束时间|截止|截至|due|deadline|close(?:d)?\s*time)\s*[:：]?",
+            compact,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )
+        return parts[0].strip()
+
+    @staticmethod
+    def _problem_set_context_key(value: str) -> str:
+        return re.sub(r"\s+", "", value or "").casefold()
+
+    @staticmethod
+    def _strip_problem_set_context_prefix(text: str, title: str) -> str:
+        compact = " ".join((text or "").split()).strip()
+        clean_title = " ".join((title or "").split()).strip()
+        if not compact or not clean_title:
+            return compact
+        for prefix in ("进行中", "已结束", "未开始", "已完成", "active", "history"):
+            if compact.casefold().startswith(prefix.casefold()):
+                remainder = compact[len(prefix) :].lstrip(" \t|/>-·•／｜—–")
+                if remainder:
+                    compact = remainder
+                break
+        if compact.casefold().startswith(clean_title.casefold()):
+            remainder = compact[len(clean_title) :].lstrip(" \t|/>-·•／｜—–")
+            if remainder:
+                return remainder
+        return compact
 
     @staticmethod
     def _normalize_site_url(href: str) -> str:

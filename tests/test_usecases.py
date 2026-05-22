@@ -64,15 +64,6 @@ class FakePtaService(PtaService):
         self.fetch_problem_calls.append(set_id)
         return self.rows_by_set.get(set_id, [])
 
-    def collect_page_samples(self, set_id: str = "", problem_url: str = ""):
-        return {
-            "problem_sets": ["sample-1.json"],
-            "problem_types": [],
-            "problem_tables": ["sample-2.json"] if set_id else [],
-            "problem_statements": ["sample-3.json"] if problem_url else [],
-            "submission_results": [],
-        }
-
     def workflow_client(self):
         return object()
 
@@ -81,6 +72,7 @@ class FakeAuthPtaService(PtaService):
     def __init__(self) -> None:
         super().__init__()
         self.browser_state = ("visible_login", "chromium / headed")
+        self.session_state = ("ready", "PTA 登录状态有效。")
 
     def open_manual_login(self):
         raise PtaServiceError("browser unavailable")
@@ -101,6 +93,8 @@ class FakeAuthPtaService(PtaService):
     def probe_browser(self):
         return self.browser_state
 
+    def probe_authenticated_session(self):
+        return self.session_state
 
 class FakeUnreadableAuthPtaService(FakeAuthPtaService):
     def confirm_manual_login(self):
@@ -386,7 +380,6 @@ class AuthUseCaseTests(unittest.TestCase):
         self.assertEqual(result.error_kind, "session_confirm_failed")
         self.assertEqual(result.state, "failed")
 
-
 class ConfigurationUseCaseTests(unittest.TestCase):
     def test_save_api_config_persists_preferences(self) -> None:
         usecase = ConfigurationUseCase(FakeConfigService())
@@ -395,7 +388,6 @@ class ConfigurationUseCaseTests(unittest.TestCase):
         self.assertEqual(result.preferences.solver_profile, "balanced")
         self.assertEqual(result.preferences.queue_concurrency, 3)
 
-
 class ProblemSetUseCaseTests(unittest.TestCase):
     def test_refresh_problem_set_cards_builds_display_contract(self) -> None:
         workflow = WorkflowEngine(FakeStore())
@@ -403,31 +395,176 @@ class ProblemSetUseCaseTests(unittest.TestCase):
         cards = usecase.refresh_problem_set_cards(selected_set_ids=["set-1"])
         self.assertEqual(cards[0].problem_set_id, "set-1")
         self.assertEqual(cards[0].display_title, "数据结构作业一")
+        self.assertEqual(cards[0].display_subtitle, "算法课 / 李老师")
         self.assertTrue(cards[0].selected)
 
-    def test_load_problem_cards_builds_display_contract(self) -> None:
+    def test_refresh_problem_set_cards_strips_noisy_deadline_fragments_from_title(self) -> None:
         workflow = WorkflowEngine(FakeStore())
-        service = FakePtaService()
-        service.rows_by_set["set-1"] = [
-            type(
-                "Row",
-                (),
-                {
-                    "label": "L1-001",
-                    "title": "A + B Problem",
-                    "row_index": 0,
-                    "url": "https://example.com/p-1",
-                    "status_text": "Accepted 100",
-                    "accepted": True,
-                },
-            )()
-        ]
-        usecase = ProblemSetUseCase(service, workflow)
-        cards = usecase.load_problem_cards("set-1", selected_problem_ids=["https://example.com/p-1"])
-        self.assertEqual(cards[0].label, "L1-001")
-        self.assertTrue(cards[0].accepted)
-        self.assertTrue(cards[0].selected)
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+        cards = usecase.refresh_problem_set_cards(
+            problem_sets=[
+                ProblemSetSummary(
+                    problem_set_id="set-1",
+                    name="数据结构作业一（截止 2026-05-20 23:59） / 算法课 / 李老师",
+                    url="https://example.com/set-1",
+                    deadline="2026-05-20T23:59:00",
+                    problem_count=8,
+                    status="active",
+                )
+            ]
+        )
 
+        self.assertEqual(cards[0].display_title, "数据结构作业一")
+        self.assertIn("05/20", cards[0].display_deadline)
+
+    def test_refresh_problem_set_cards_strips_pasted_junk_and_repeated_context_noise(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+
+        cards = usecase.refresh_problem_set_cards(
+            problem_sets=[
+                ProblemSetSummary(
+                    problem_set_id="set-1",
+                    name="进行中 / [Pasted ~4 lines] / PTA / 数据结构作业一 / 数据结构作业一 / 全部题集",
+                    url="https://example.com/set-1",
+                    deadline="2026-05-20T23:59:00",
+                    problem_count=8,
+                    status="active",
+                )
+            ]
+        )
+
+        self.assertEqual(cards[0].display_title, "数据结构作业一")
+
+    def test_refresh_problem_set_cards_strips_inline_row_metadata_noise(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+
+        cards = usecase.refresh_problem_set_cards(
+            problem_sets=[
+                ProblemSetSummary(
+                    problem_set_id="set-1",
+                    name="Active Problem Sets 数据结构作业一 8 problems Due 05/20 23:59 Accepted",
+                    url="https://example.com/set-1",
+                    deadline="2026-05-20T23:59:00",
+                    problem_count=8,
+                    status="accepted",
+                )
+            ]
+        )
+
+        self.assertEqual(cards[0].display_title, "数据结构作业一")
+
+    def test_refresh_problem_set_cards_strips_confirmed_tail_metadata_from_title(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+
+        cards = usecase.refresh_problem_set_cards(
+            problem_sets=[
+                ProblemSetSummary(
+                    problem_set_id="set-1",
+                    name="2025秋《C语言基础》：综合复习题集  关闭时间:2026-12-31 已开放 成都大学 Tina",
+                    url="https://example.com/set-1",
+                    deadline="2026-12-31T23:59:00",
+                    problem_count=3,
+                    status="active",
+                )
+            ]
+        )
+
+        self.assertEqual(cards[0].display_title, "2025秋《C语言基础》:综合复习题集")
+        self.assertNotIn("关闭时间", cards[0].display_title)
+        self.assertNotIn("已开放", cards[0].display_title)
+        self.assertNotIn("成都大学", cards[0].display_title)
+        self.assertNotIn("Tina", cards[0].display_title)
+
+    def test_refresh_problem_set_cards_strips_copied_row_prefix_metadata(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+
+        cards = usecase.refresh_problem_set_cards(
+            problem_sets=[
+                ProblemSetSummary(
+                    problem_set_id="set-1",
+                    name="D:余4天    P:未交   0题  2025秋《C语言基础》：综合复习题集  关闭时间:2026-12-31 已开放 成都大学 Tina",
+                    url="https://example.com/set-1",
+                    deadline="D:余4天",
+                    problem_count=0,
+                    status="active",
+                )
+            ]
+        )
+
+        self.assertEqual(cards[0].display_title, "2025秋《C语言基础》:综合复习题集")
+        self.assertEqual(cards[0].deadline, "2026-12-31")
+        self.assertTrue(cards[0].deadline_sort_key.startswith("2026-12-31"))
+        self.assertIn("12/31", cards[0].display_deadline)
+        self.assertNotIn("余4天", cards[0].display_deadline)
+        self.assertEqual(cards[0].problem_count_label, "")
+
+    def test_refresh_problem_set_cards_prefers_row_deadline_over_stale_summary_deadline(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+
+        cards = usecase.refresh_problem_set_cards(
+            problem_sets=[
+                ProblemSetSummary(
+                    problem_set_id="set-1",
+                    name="2025秋《C语言基础》：综合复习题集 关闭时间:2026-12-31 23:59 已开放 成都大学 Tina",
+                    url="https://example.com/set-1",
+                    deadline="2026-05-24 23:59",
+                    problem_count=0,
+                    status="active",
+                )
+            ]
+        )
+
+        self.assertEqual(cards[0].deadline, "2026-12-31 23:59")
+        self.assertIn("12/31", cards[0].display_deadline)
+        self.assertNotIn("05/24", cards[0].display_deadline)
+
+    def test_refresh_problem_set_cards_cleans_course_metadata_noise(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+
+        cards = usecase.refresh_problem_set_cards(
+            problem_sets=[
+                ProblemSetSummary(
+                    problem_set_id="set-1",
+                    name="数据结构作业一 / 算法课 / 李老师",
+                    url="https://example.com/set-1",
+                    course_name="Toggle Sidebar / 算法课 / PTA",
+                    teacher_name="[Pasted ~4 lines] 李老师 / 收藏",
+                    deadline="2026-05-20T23:59:00",
+                    problem_count=8,
+                    status="active",
+                )
+            ]
+        )
+
+        self.assertEqual(cards[0].display_subtitle, "算法课 / 李老师")
+        self.assertNotIn("Toggle Sidebar", cards[0].display_subtitle)
+        self.assertNotIn("Pasted", cards[0].display_subtitle)
+
+    def test_refresh_problem_set_cards_sorts_due_unfinished_sets_first(self) -> None:
+        workflow = WorkflowEngine(FakeStore())
+        usecase = ProblemSetUseCase(FakePtaService(), workflow)
+        problem_sets = [
+            ProblemSetSummary("done", "Done / Course", "https://example.com/done", deadline="2099-01-01T10:00:00", problem_count=5, status="accepted"),
+            ProblemSetSummary("later", "Later / Course", "https://example.com/later", deadline="2099-02-01T10:00:00", problem_count=6, status="active"),
+            ProblemSetSummary("none", "No Deadline / Course", "https://example.com/none", deadline="", problem_count=7, status="active"),
+            ProblemSetSummary("soon", "Soon / Course", "https://example.com/soon", deadline="2099/01/02 09:00", problem_count=4, status="due"),
+        ]
+
+        cards = usecase.refresh_problem_set_cards(problem_sets=problem_sets)
+
+        self.assertEqual([card.problem_set_id for card in cards[:2]], ["soon", "later"])
+        self.assertEqual({card.problem_set_id for card in cards[2:]}, {"none", "done"})
+        self.assertEqual(cards[0].display_title, "Soon")
+        self.assertIn("01/02", cards[0].display_deadline)
+        self.assertNotIn("2099", cards[0].display_deadline)
+        self.assertEqual(cards[0].display_status, "截止中")
+        self.assertEqual(cards[0].problem_count_label, "")
 
 class QueueUseCaseTests(unittest.TestCase):
     def test_prepare_run_rejects_empty_scope(self) -> None:
@@ -435,13 +572,12 @@ class QueueUseCaseTests(unittest.TestCase):
         usecase = QueueUseCase(workflow, FakePtaService())
         with self.assertRaisesRegex(RuntimeError, "当前没有选中的题目"):
             usecase.prepare_run(
-                SelectionSnapshot(full_set_ids=[], subset_problem_ids={}),
+                SelectionSnapshot(set_ids=[]),
                 problem_sets=[],
-                problem_cache={},
                 preferences=UserPreferences(),
             )
 
-    def test_prepare_run_refetches_subset_and_uses_fresh_status(self) -> None:
+    def test_prepare_run_refetches_selected_sets_and_uses_fresh_status(self) -> None:
         workflow = WorkflowEngine(FakeStore())
         service = FakePtaService()
         service.rows_by_set["set-1"] = [
@@ -472,19 +608,16 @@ class QueueUseCaseTests(unittest.TestCase):
         ]
         usecase = QueueUseCase(workflow, service)
         problem_set = ProblemSetSummary(problem_set_id="set-1", name="One", url="https://example.com/set-1")
-        stale_problems = [ProblemSummary(problem_id="p-2", label="B", title="Stale Beta", url="p-2", accepted=False)]
         prepared = usecase.prepare_run(
-            SelectionSnapshot(full_set_ids=[], subset_problem_ids={"set-1": ["p-2"]}),
+            SelectionSnapshot(set_ids=["set-1"]),
             problem_sets=[problem_set],
-            problem_cache={"set-1": stale_problems},
             preferences=UserPreferences(),
         )
-        self.assertEqual(prepared.problem_count, 1)
+        self.assertEqual(prepared.problem_count, 2)
         self.assertEqual(service.fetch_problem_calls, ["set-1"])
-        self.assertEqual(prepared.task.items[0].problem.problem_id, "p-2")
-        self.assertEqual(prepared.task.items[0].problem.title, "Fresh Beta")
+        self.assertEqual(prepared.task.items[1].problem.problem_id, "p-2")
+        self.assertEqual(prepared.task.items[1].problem.title, "Fresh Beta")
         self.assertTrue(prepared.task.items[0].problem.accepted)
-        self.assertEqual(prepared.missing_cache["set-1"][1].title, "Fresh Beta")
 
     def test_run_queue_returns_execution_plan_with_concurrency(self) -> None:
         workflow = FakeWorkflow()
@@ -541,38 +674,6 @@ class QueueUseCaseTests(unittest.TestCase):
         self.assertEqual(snapshot.current.stage, "paused")
         self.assertIn("resume", snapshot.available_actions)
         self.assertEqual(snapshot.last_message, "队列已暂停。")
-
-    def test_current_attempts_snapshot_is_render_ready(self) -> None:
-        class AttemptStore(FakeStore):
-            def __init__(self) -> None:
-                super().__init__()
-                self.attempts = []
-
-            def load_attempts(self, task_id: str, item_id: str | None = None):
-                return list(self.attempts)
-
-        store = AttemptStore()
-        workflow = WorkflowEngine(store)
-        usecase = QueueUseCase(workflow, FakePtaService())
-        problem = ProblemSummary(problem_id="p-1", label="A", title="Alpha", url="https://example.com/a")
-        task = workflow.create_problem_scope_task("Demo", [problem], UserPreferences())
-        item = task.items[0]
-        store.attempts = [
-            AttemptRecord.new(task.task_id, item.item_id, 1, "conservative", "prompt", "code"),
-        ]
-        snapshot = usecase.get_current_attempts(task)
-        self.assertEqual(snapshot.item_id, item.item_id)
-        self.assertEqual(snapshot.attempts[0].version, 1)
-        self.assertTrue(snapshot.attempts[0].selected)
-
-
-class PtaServiceSampleTests(unittest.TestCase):
-    def test_fake_service_exposes_sample_collection_shape(self) -> None:
-        samples = FakePtaService().collect_page_samples(set_id="set-1", problem_url="https://example.com/problem")
-        self.assertEqual(samples["problem_sets"], ["sample-1.json"])
-        self.assertEqual(samples["problem_tables"], ["sample-2.json"])
-        self.assertEqual(samples["problem_statements"], ["sample-3.json"])
-
 
 if __name__ == "__main__":
     unittest.main()

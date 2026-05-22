@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Iterable
+import re
 
-from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, TaskItem, TaskRun
+from app_models import ProblemSetSummary, TaskItem, TaskRun
 
 
 _STATUS_BADGES = {
+    "active": "Active",
     "accepted": "Accepted",
+    "completed": "Completed",
+    "done": "Completed",
+    "finished": "Completed",
+    "due": "截止中",
     "wrong_answer": "Wrong Answer",
     "compile_error": "Compile Error",
     "runtime_error": "Runtime Error",
@@ -30,12 +36,30 @@ _STATUS_BADGES = {
     "unknown": "Unknown",
 }
 
+_FINISHED_PROBLEM_SET_STATUSES = {
+    "accepted",
+    "completed",
+    "done",
+    "finished",
+    "closed",
+}
+
 _NEGATIVE_ACCEPTED_MARKERS = (
     "not accepted",
     "partially accepted",
     "partially correct",
     "未通过",
     "部分正确",
+)
+
+_METADATA_PASTED_JUNK_RE = re.compile(
+    r"\s*[（(【\[]\s*(?:pasted|粘贴|已粘贴)\s*~?\s*\d*\s*(?:lines?|行)?\s*[）)】\]]\s*",
+    re.IGNORECASE,
+)
+
+_METADATA_NOISE_RE = re.compile(
+    r"\b(?:toggle\s+sidebar|active|history|pta|pintia|all\s*problem\s*sets?|problem\s*sets?|collect|favorite)\b|(?:题目集广场|全部题集|我的题集|收藏|返回|刷新)",
+    re.IGNORECASE,
 )
 
 _QUEUE_ACTIONS = {
@@ -151,20 +175,6 @@ class ProblemSetCardModel:
 
 
 @dataclass(slots=True)
-class ProblemCardModel:
-    problem_id: str
-    label: str
-    raw_title: str
-    display_title: str
-    display_status: str
-    status_badge: str
-    accepted: bool
-    url: str
-    row_index: int
-    selected: bool = False
-
-
-@dataclass(slots=True)
 class QueueSummary:
     total: int
     accepted: int
@@ -226,43 +236,263 @@ class QueueSnapshot:
     blocking_issue: BlockingIssue | None = None
 
 
-@dataclass(slots=True)
-class AttemptView:
-    attempt_id: str
-    version: int
-    solver_mode: str
-    created_at: str
-    verdict: str
-    verdict_badge: str
-    judge_feedback: str
-    edit_summary: str
-    manually_edited: bool
-    code: str
-    prompt: str
-    selected: bool = False
-
-
-@dataclass(slots=True)
-class AttemptListSnapshot:
-    task_id: str
-    item_id: str
-    problem_label: str
-    problem_title: str
-    attempts: list[AttemptView]
-    default_view: str = "result"
-
-
 def normalize_problem_set_title(name: str) -> str:
-    raw = " ".join((name or "").split())
+    raw = _strip_problem_set_leading_date_prefix(_normalize_problem_set_title_punctuation(" ".join((name or "").split())))
     if not raw:
         return "未命名题集"
-    separators = [" / ", "｜", "|", " - ", " — "]
+    separators = [" / ", "／", "｜", "|", " - ", " — ", " -- "]
     for separator in separators:
         if separator in raw:
-            primary = raw.split(separator, 1)[0].strip()
-            if primary:
-                return primary
-    return raw
+            for candidate in [part.strip() for part in raw.split(separator) if part.strip()]:
+                cleaned = _strip_problem_set_title_noise(candidate)
+                if cleaned and not _looks_like_title_context_noise(cleaned):
+                    return _normalize_problem_set_title_punctuation(cleaned)
+            break
+    return _normalize_problem_set_title_punctuation(_strip_problem_set_title_noise(raw)) or "未命名题集"
+
+
+_TITLE_PUNCTUATION_TRANSLATION = str.maketrans(
+    {
+        "：": ":",
+        "、": ".",
+        "（": "(",
+        "）": ")",
+        "－": "-",
+        "–": "-",
+        "—": "-",
+    }
+)
+
+_TITLE_LEADING_DATE_PREFIX_RE = re.compile(
+    r"""
+    ^\s*
+    (?:
+        \d{4}[./-]\d{1,2}(?:[./-]\d{1,2})?
+        |\d{4}年\d{1,2}月(?:\d{1,2}[日号]?)?
+    )
+    (?:\s*[:：\-–—]\s*|\s+)
+    """,
+    re.VERBOSE,
+)
+
+
+def _normalize_problem_set_title_punctuation(text: str) -> str:
+    return str(text or "").translate(_TITLE_PUNCTUATION_TRANSLATION)
+
+
+def _strip_problem_set_leading_date_prefix(text: str) -> str:
+    return _TITLE_LEADING_DATE_PREFIX_RE.sub("", str(text or "")).strip()
+
+
+_TITLE_PASTED_JUNK_RE = re.compile(
+    r"\s*[（(【\[]\s*(?:pasted|粘贴|已粘贴)\s*~?\s*\d*\s*(?:lines?|行)?\s*[）)】\]]\s*",
+    re.IGNORECASE,
+)
+
+_TITLE_REPEATED_CONTEXT_RE = re.compile(
+    r"\b(?:active|history|dashboard|problem\s*sets?|all\s*problem\s*sets?|pta|pintia|toggle\s*sidebar|collect|favorite)\b",
+    re.IGNORECASE,
+)
+
+_TITLE_CHINESE_CONTEXT_RE = re.compile(r"(?:进行中|截止中|已结束|未开始|已完成|题集广场|全部题集|我的题集|返回|刷新|收藏)")
+
+_TITLE_NOISE_BRACKET_RE = re.compile(
+    r"""
+    (?:
+        \s*[（(【\[]\s*
+        (?:(?:截止|截至|deadline|due|提交|提交时间|截止时间|剩余时间|remaining\s*time|time\s*left)\s*[:：]?\s*)?
+        (?:(?:\d{4}[./年-]\d{1,2}(?:[./月-]\d{1,2})?(?:[日号])?(?:\s+\d{1,2}:\d{2})?)|(?:\d{1,2}[./-]\d{1,2}(?:\s+\d{1,2}:\d{2})?)|(?:\d{1,2}:\d{2}))
+        \s*[）)】\]]\s*
+    )+$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_TITLE_NOISE_SEPARATOR_RE = re.compile(
+    r"""
+    (?:
+        \s*[-–—|/·•]\s*
+        (?:(?:截止|截至|deadline|due|提交|提交时间|截止时间|剩余时间|remaining\s*time|time\s*left)\s*[:：]?\s*)?
+        (?:(?:\d{4}[./年-]\d{1,2}(?:[./月-]\d{1,2})?(?:[日号])?(?:\s+\d{1,2}:\d{2})?)|(?:\d{1,2}[./-]\d{1,2}(?:\s+\d{1,2}:\d{2})?)|(?:\d{1,2}:\d{2}))
+    )+
+    $
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_TITLE_INLINE_METADATA_RE = re.compile(
+    r"""
+    (?:\b(?:due|ended)\s+\d{1,2}/\d{1,2}(?:\s+\d{1,2}:\d{2})?\b)
+    |(?:\b\d+\s+problems?\b)
+    |(?:\b(?:accepted|completed|pending|active|due|ended)\b)
+    |(?:(?:截止|截至|截止时间|提交时间|剩余|剩余时间|已结束|结束于)\s*[:：]?\s*(?:\d{4}[./年-]\d{1,2}(?:[./月-]\d{1,2})?(?:[日号])?(?:\s+\d{1,2}:\d{2})?|\d{1,2}[./-]\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d{1,3}\s*(?:天|小时|分钟|分)))
+    |(?:\b\d{1,2}:\d{2}\b)
+    |(?:\d+\s*题(?:目)?)
+    |(?:通过状态|已通过|未通过|截止中|进行中|已完成|未开始)
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_TITLE_LEADING_ROW_METADATA_RE = re.compile(
+    r"""
+    ^\s*
+    (?:
+        (?:D\s*[:：]\s*(?:余\s*\d+\s*天|逾\s*\d+\s*天|无期限|已截止))
+        |(?:P\s*[:：]\s*(?:全部通过|未完全通过|未交|已交|通过|未通过))
+        |(?:\d+\s*题(?:目)?)
+    )
+    \s*
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_TITLE_TAIL_DEADLINE_RE = re.compile(
+    r"""
+    \s+
+    (?:关闭时间|开放时间|截止时间|提交时间|结束时间|截止|截至|due|deadline|close(?:d)?\s*time)
+    \s*[:：]?\s*
+    .*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_TITLE_TAIL_STATUS_TOKENS = {
+    "已开放",
+    "开放",
+    "未开放",
+    "已关闭",
+    "关闭",
+    "进行中",
+    "截止中",
+    "已结束",
+    "未开始",
+    "已完成",
+}
+
+_TITLE_TAIL_PERSON_RE = re.compile(r"[A-Z][A-Za-z.'_-]{1,31}")
+
+_TITLE_EMPTY_BRACKET_RE = re.compile(r"\s*[（(【\[]\s*[）)】\]]\s*")
+
+
+def _strip_problem_set_title_noise(text: str) -> str:
+    cleaned = _strip_problem_set_leading_date_prefix(_normalize_problem_set_title_punctuation(_TITLE_PASTED_JUNK_RE.sub(" ", text or ""))).strip()
+    if not cleaned:
+        return ""
+    for _ in range(6):
+        updated = _strip_problem_set_leading_metadata(cleaned)
+        updated = _strip_problem_set_tail_metadata(updated)
+        updated = _TITLE_NOISE_BRACKET_RE.sub("", updated).strip()
+        updated = _TITLE_NOISE_SEPARATOR_RE.sub("", updated).strip()
+        updated = _TITLE_INLINE_METADATA_RE.sub(" ", updated).strip()
+        updated = _strip_problem_set_tail_metadata(updated)
+        updated = _TITLE_EMPTY_BRACKET_RE.sub(" ", updated).strip()
+        updated = _remove_repeated_title_segments(updated)
+        updated = _strip_context_noise_edges(updated)
+        updated = re.sub(r"[\s\-–—|/·•]+$", "", updated).strip()
+        updated = re.sub(r"\s{2,}", " ", updated).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+        if not cleaned:
+            break
+    return cleaned
+
+
+def _strip_problem_set_leading_metadata(text: str) -> str:
+    cleaned = str(text or "").strip()
+    for _ in range(4):
+        updated = _TITLE_LEADING_ROW_METADATA_RE.sub("", cleaned).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+        if not cleaned:
+            break
+    return cleaned
+
+
+def _strip_problem_set_tail_metadata(text: str) -> str:
+    cleaned = _TITLE_TAIL_DEADLINE_RE.sub("", str(text or "")).strip()
+    if not cleaned:
+        return ""
+
+    parts = cleaned.split()
+    if len(parts) <= 1:
+        return cleaned
+
+    strip_start = len(parts)
+    saw_metadata_anchor = False
+    index = len(parts) - 1
+    while index > 0:
+        token = parts[index].strip()
+        if _looks_like_tail_person_name(token):
+            strip_start = index
+            index -= 1
+            continue
+        if _looks_like_tail_metadata_token(token):
+            saw_metadata_anchor = True
+            strip_start = index
+            index -= 1
+            continue
+        break
+
+    if saw_metadata_anchor and strip_start > 0:
+        return " ".join(parts[:strip_start]).strip()
+    return cleaned
+
+
+def _looks_like_tail_metadata_token(token: str) -> bool:
+    clean = token.strip()
+    if not clean:
+        return False
+    if clean in _TITLE_TAIL_STATUS_TOKENS:
+        return True
+    lowered = clean.casefold()
+    if lowered in {"open", "opened", "closed", "active", "available", "ended"}:
+        return True
+    return bool(re.search(r"(?:大学|学院|学校|中学|小学|university|college|school)$", clean, flags=re.IGNORECASE))
+
+
+def _looks_like_tail_person_name(token: str) -> bool:
+    clean = token.strip().strip(",，;；")
+    if not clean:
+        return False
+    return bool(_TITLE_TAIL_PERSON_RE.fullmatch(clean))
+
+
+def _remove_repeated_title_segments(text: str) -> str:
+    parts = [part.strip() for part in re.split(r"\s*(?:/|／|｜|\||--|—|–)\s*", text) if part.strip()]
+    if len(parts) <= 1:
+        return text.strip()
+    kept: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        key = re.sub(r"\W+", "", part, flags=re.UNICODE).casefold()
+        if not key or key in seen or _looks_like_title_context_noise(part):
+            continue
+        seen.add(key)
+        kept.append(part)
+    return " / ".join(kept or parts[:1]).strip()
+
+
+def _strip_context_noise_edges(text: str) -> str:
+    cleaned = str(text or "").strip()
+    cleaned = re.sub(
+        r"^\s*(?:(?:进行中|截止中|已结束|未开始|已完成|题集广场|全部题集|我的题集|返回|刷新|收藏)|(?:active|history|dashboard|all\s*problem\s*sets?|problem\s*sets?|pta|pintia|toggle\s*sidebar|collect|favorite))\s*[:：\-–—|/·•]*\s*",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s*[-–—|/·•]*\s*(?:题集广场|全部题集|我的题集|all\s*problem\s*sets?|problem\s*sets?|dashboard|pta|pintia)\s*$", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
+
+
+def _looks_like_title_context_noise(text: str) -> bool:
+    compact = " ".join(str(text or "").split()).strip()
+    if not compact:
+        return True
+    if _TITLE_REPEATED_CONTEXT_RE.fullmatch(compact) or _TITLE_CHINESE_CONTEXT_RE.fullmatch(compact):
+        return True
+    return False
 
 
 def compress_problem_title(title: str, limit: int = 48) -> str:
@@ -272,18 +502,204 @@ def compress_problem_title(title: str, limit: int = 48) -> str:
     return clean[: limit - 1].rstrip() + "…"
 
 
+_DEADLINE_KEYWORD_RE = re.compile(
+    r"(?:关闭时间|截止时间|提交时间|结束时间|截止|截至|due|deadline|close(?:d)?\s*time)",
+    re.IGNORECASE,
+)
+
+_DEADLINE_DATETIME_RE = re.compile(
+    r"""
+    (?P<year>\d{4})
+    [./年-]
+    (?P<month>\d{1,2})
+    [./月-]
+    (?P<day>\d{1,2})
+    (?:[日号])?
+    (?:
+        [T\s]+
+        (?P<hour>\d{1,2})
+        :
+        (?P<minute>\d{2})
+        (?: : (?P<second>\d{2}(?:\.\d+)?))?
+        (?:\s*(?P<tz>Z|[+-]\d{2}:?\d{2}))?
+    )?
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
 def deadline_badge(deadline: str) -> tuple[str, str, str]:
     text = (deadline or "").strip()
     if not text:
         return ("No deadline", "none", "9999-12-31T23:59:59")
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+    parsed = _parse_deadline_datetime(text)
+    if parsed is None:
         return (text, "unknown", text)
     now = datetime.now(parsed.tzinfo) if parsed.tzinfo else datetime.now()
+    compact = f"{parsed:%m/%d %H:%M}"
     if parsed < now:
-        return (f"Ended {parsed:%Y-%m-%d %H:%M}", "expired", parsed.isoformat())
-    return (f"Due {parsed:%Y-%m-%d %H:%M}", "upcoming", parsed.isoformat())
+        return (f"Ended {compact}", "expired", parsed.isoformat())
+    return (f"Due {compact}", "upcoming", parsed.isoformat())
+
+
+def remaining_time_badge(deadline: str, *, sort_key: str = "", state: str = "") -> tuple[str, str]:
+    deadline_state = (state or "").strip().lower()
+    sort_source = (sort_key or "").strip()
+    if sort_source.startswith("9999-12-31"):
+        sort_source = ""
+    deadline_source = (deadline or "").strip()
+    source = sort_source or deadline_source
+    if not source:
+        return ("无期限", "none")
+
+    parsed = _parse_deadline_datetime(source)
+    if parsed is None and sort_source and deadline_source:
+        source = deadline_source
+        parsed = _parse_deadline_datetime(source)
+    if parsed is None:
+        if deadline_state == "none":
+            return ("无期限", "none")
+        if deadline_state == "expired":
+            return ("已截止", "expired")
+        return (source, deadline_state or "unknown")
+
+    now = datetime.now(parsed.tzinfo) if parsed.tzinfo else datetime.now()
+    seconds = int((parsed - now).total_seconds())
+    expired = seconds < 0 or deadline_state == "expired"
+    label = _compact_day_duration(abs(seconds))
+    return (f"逾{label}" if expired else f"余{label}", "expired" if expired else "upcoming")
+
+
+def _compact_day_duration(seconds: int) -> str:
+    return f"{max(1, (seconds + 86399) // 86400)}天"
+
+
+def _parse_deadline_datetime(text: str) -> datetime | None:
+    cleaned = " ".join((text or "").split()).strip()
+    if not cleaned:
+        return None
+
+    for candidate in _deadline_datetime_text_candidates(cleaned):
+        parsed = _parse_deadline_datetime_candidate(candidate)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _deadline_datetime_text_candidates(text: str) -> Iterable[str]:
+    seen: set[str] = set()
+
+    def add(value: str) -> Iterable[str]:
+        clean = value.strip().strip("：:，,。;；")
+        if clean and clean not in seen:
+            seen.add(clean)
+            yield clean
+
+    for keyword_match in _DEADLINE_KEYWORD_RE.finditer(text):
+        suffix = text[keyword_match.end() : keyword_match.end() + 80]
+        deadline_match = _DEADLINE_DATETIME_RE.search(suffix)
+        if deadline_match:
+            yield from add(deadline_match.group(0))
+
+    yield from add(text)
+    for deadline_match in _DEADLINE_DATETIME_RE.finditer(text):
+        yield from add(deadline_match.group(0))
+
+
+def _parse_deadline_datetime_candidate(candidate: str) -> datetime | None:
+    clean = candidate.strip()
+    if not clean:
+        return None
+    try:
+        return datetime.fromisoformat(clean.replace("Z", "+00:00"))
+    except ValueError:
+        pass
+
+    match = _DEADLINE_DATETIME_RE.search(clean)
+    if not match:
+        return None
+
+    year = int(match.group("year"))
+    month = int(match.group("month"))
+    day = int(match.group("day"))
+    hour_text = match.group("hour")
+    minute_text = match.group("minute")
+    second_text = match.group("second") or "00"
+    tz_text = _normalize_deadline_timezone(match.group("tz") or "")
+    if hour_text is None or minute_text is None:
+        normalized = f"{year:04d}-{month:02d}-{day:02d}T00:00:00"
+    else:
+        normalized = f"{year:04d}-{month:02d}-{day:02d}T{int(hour_text):02d}:{int(minute_text):02d}:{second_text}{tz_text}"
+    try:
+        return datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+
+
+def _normalize_deadline_timezone(value: str) -> str:
+    if not value:
+        return ""
+    if value.upper() == "Z":
+        return "+00:00"
+    if re.fullmatch(r"[+-]\d{4}", value):
+        return f"{value[:3]}:{value[3:]}"
+    return value
+
+
+def _extract_explicit_deadline_text(*sources: str) -> str:
+    for source in sources:
+        cleaned = " ".join(str(source or "").split()).strip()
+        if not cleaned:
+            continue
+        for candidate in _deadline_datetime_text_candidates(cleaned):
+            if _parse_deadline_datetime_candidate(candidate) is not None:
+                return candidate
+    return ""
+
+
+def problem_set_card_sort_key(card: ProblemSetCardModel) -> tuple[int, str, str, str]:
+    finished = _is_finished_problem_set_status(card.status)
+    deadline_state = (card.deadline_state or "none").strip().lower()
+    has_actionable_deadline = deadline_state in {"upcoming", "expired"}
+    if not finished and deadline_state == "upcoming":
+        bucket = 0
+    elif not finished and deadline_state == "expired":
+        bucket = 1
+    elif not finished and has_actionable_deadline:
+        bucket = 2
+    elif not finished:
+        bucket = 3
+    elif has_actionable_deadline:
+        bucket = 4
+    else:
+        bucket = 5
+    return (
+        bucket,
+        card.deadline_sort_key or "9999-12-31T23:59:59",
+        card.display_title.casefold(),
+        card.problem_set_id,
+    )
+
+
+def _is_finished_problem_set_status(status: str) -> bool:
+    normalized = (status or "").strip().lower().replace(" ", "_")
+    return normalized in _FINISHED_PROBLEM_SET_STATUSES
+
+
+def _clean_problem_set_metadata_text(text: str) -> str:
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return ""
+    for _ in range(4):
+        updated = _METADATA_PASTED_JUNK_RE.sub(" ", cleaned)
+        updated = _METADATA_NOISE_RE.sub(" ", updated)
+        updated = re.sub(r"^[\s\-–—|/·•]+", "", updated).strip()
+        updated = re.sub(r"[\s\-–—|/·•]+$", "", updated).strip()
+        updated = re.sub(r"\s{2,}", " ", updated).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned
 
 
 def status_badge(status: str, accepted: bool = False, status_text: str = "") -> tuple[str, str]:
@@ -307,9 +723,12 @@ def status_badge(status: str, accepted: bool = False, status_text: str = "") -> 
 
 def build_problem_set_card(summary: ProblemSetSummary, selected: bool = False) -> ProblemSetCardModel:
     title = normalize_problem_set_title(summary.name)
-    deadline_label, deadline_state, deadline_sort_key = deadline_badge(summary.deadline)
+    deadline = _problem_set_effective_deadline(summary)
+    deadline_label, deadline_state, deadline_sort_key = deadline_badge(deadline)
     status_label, badge = status_badge(summary.status)
-    subtitle_parts = [part for part in [summary.course_name.strip(), summary.teacher_name.strip()] if part]
+    course_name = _clean_problem_set_metadata_text(summary.course_name)
+    teacher_name = _clean_problem_set_metadata_text(summary.teacher_name)
+    subtitle_parts = [part for part in [course_name, teacher_name] if part]
     return ProblemSetCardModel(
         problem_set_id=summary.problem_set_id,
         raw_name=summary.name,
@@ -320,10 +739,10 @@ def build_problem_set_card(summary: ProblemSetSummary, selected: bool = False) -
         deadline_sort_key=deadline_sort_key,
         display_status=status_label,
         status_badge=badge,
-        problem_count_label=f"{summary.problem_count or 0} problems",
-        course_name=summary.course_name,
-        teacher_name=summary.teacher_name,
-        deadline=summary.deadline,
+        problem_count_label="",
+        course_name=course_name,
+        teacher_name=teacher_name,
+        deadline=deadline,
         problem_count=int(summary.problem_count or 0),
         status=summary.status,
         url=summary.url,
@@ -331,20 +750,14 @@ def build_problem_set_card(summary: ProblemSetSummary, selected: bool = False) -
     )
 
 
-def build_problem_card(problem: ProblemSummary, selected: bool = False) -> ProblemCardModel:
-    status_label, badge = status_badge(problem.status_text, accepted=problem.accepted, status_text=problem.status_text)
-    return ProblemCardModel(
-        problem_id=problem.problem_id,
-        label=problem.label,
-        raw_title=problem.title,
-        display_title=compress_problem_title(problem.title),
-        display_status=status_label,
-        status_badge=badge,
-        accepted=problem.accepted,
-        url=problem.url,
-        row_index=problem.row_index,
-        selected=selected,
-    )
+def _problem_set_effective_deadline(summary: ProblemSetSummary) -> str:
+    explicit = _extract_explicit_deadline_text(summary.name)
+    if explicit:
+        return explicit
+    explicit = _extract_explicit_deadline_text(summary.deadline)
+    if explicit:
+        return explicit
+    return (summary.deadline or "").strip()
 
 
 def build_queue_snapshot(
@@ -387,7 +800,7 @@ def build_queue_snapshot(
     )
 
 
-def build_queue_item_view(item_task: TaskRun, item: TaskItem, is_current: bool) -> QueueItemView:
+def build_queue_item_view(_item_task: TaskRun, item: TaskItem, is_current: bool) -> QueueItemView:
     label, badge = status_badge(item.status, accepted=item.status == "accepted")
     return QueueItemView(
         item_id=item.item_id,
@@ -404,46 +817,6 @@ def build_queue_item_view(item_task: TaskRun, item: TaskItem, is_current: bool) 
         is_current=is_current,
         accepted=item.problem.accepted,
         selected=False,
-    )
-
-
-def build_attempt_list_snapshot(
-    task: TaskRun,
-    item: TaskItem | None,
-    attempts: Iterable[AttemptRecord],
-) -> AttemptListSnapshot:
-    attempt_views = [build_attempt_view(attempt, selected=False) for attempt in attempts]
-    if attempt_views:
-        attempt_views[-1].selected = True
-    return AttemptListSnapshot(
-        task_id=task.task_id,
-        item_id=item.item_id if item else "",
-        problem_label=item.problem.label if item else "",
-        problem_title=item.problem.title if item else "",
-        attempts=attempt_views,
-        default_view="result",
-    )
-
-
-def build_attempt_view(attempt: AttemptRecord, selected: bool = False) -> AttemptView:
-    verdict_kind = attempt.submission_result.kind if attempt.submission_result else "generated"
-    verdict_label = (
-        attempt.submission_result.summary if attempt.submission_result else "Generated"
-    )
-    _, verdict_badge = status_badge(verdict_kind)
-    return AttemptView(
-        attempt_id=attempt.attempt_id,
-        version=attempt.version,
-        solver_mode=attempt.solver_mode,
-        created_at=attempt.created_at,
-        verdict=verdict_label,
-        verdict_badge=verdict_badge,
-        judge_feedback=attempt.judge_feedback,
-        edit_summary=attempt.edit_summary,
-        manually_edited=attempt.manually_edited,
-        code=attempt.code,
-        prompt=attempt.prompt,
-        selected=selected,
     )
 
 
