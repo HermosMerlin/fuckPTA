@@ -9,9 +9,7 @@ from app.actions import action
 from app.commands import (
     BootstrapCheckCommand,
     ConfirmManualLoginCommand,
-    LoadProblemSetCommand,
     OpenManualLoginBrowserCommand,
-    PrepareAttemptsViewCommand,
     PrepareRunCommand,
     RefreshProblemSetsCommand,
     SaveApiConfigCommand,
@@ -47,13 +45,13 @@ from textual.css.query import NoMatches
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 from app_models import UserPreferences
-from tui import LocalStore
+from local_store import LocalStore
 from tui.presenters.center_panel_presenter import present_center_panel
 from tui.presenters.hint_presenter import present_hint
 from tui.presenters.modal_presenter import present_modal
 from tui.presenters.right_panel_presenter import present_right_panel
 from tui.presenters.status_presenter import present_status
-from tui.ui_text import is_startup_loading_screen
+from tui.ui_text import STATUS_SPINNER_FRAMES, is_queue_preparation_loading_screen, is_startup_loading_screen, status_is_animated
 from tui.view_models import (
     ListRow,
     read_value,
@@ -61,17 +59,17 @@ from tui.view_models import (
     select_problem_set_cards,
     select_queue_current_index,
     select_queue_lifecycle,
+    select_queue_snapshot,
 )
 from usecases.auth import AuthUseCase
 from usecases.bootstrap import BootstrapUseCase
-from usecases.configuration import ConfigurationUseCase
+from usecases.configuration import ConfigurationResult, ConfigurationUseCase
 from usecases.problem_sets import ProblemSetUseCase
 from usecases.run_queue import QueueUseCase
 from usecases.system_health import SystemHealthUseCase
 from workflow import WorkflowEngine
 
 
-STATUS_SPINNER_FRAMES = ("|", "/", "-", "\\")
 STATUS_TICK_SECONDS = 0.25
 QUEUE_ACTION_COOLDOWN_SECONDS = 0.35
 
@@ -85,13 +83,13 @@ class KeyboardOptionList(OptionList, can_focus=False):
         if callable(prevent_default):
             prevent_default()
 
-    def _on_click(self, event: events.Click) -> None:
+    async def _on_click(self, event: events.Click) -> None:
         self._block_mouse(event)
 
-    def _on_mouse_down(self, event: events.MouseDown) -> None:
+    async def _on_mouse_down(self, event: events.MouseDown) -> None:
         self._block_mouse(event)
 
-    def _on_mouse_up(self, event: events.MouseUp) -> None:
+    async def _on_mouse_up(self, event: events.MouseUp) -> None:
         self._block_mouse(event)
 
     def _on_mouse_move(self, event: events.MouseMove) -> None:
@@ -110,32 +108,48 @@ class AppShell(App[None]):
     ENABLE_COMMAND_PALETTE = False
 
     CSS = """
+    $surface-base: #0b0d10;
+    $surface-raised: #11151b;
+    $surface-panel: #131821;
+    $surface-focus: #151d28;
+    $surface-title: #171d26;
+    $border-muted: #242a34;
+    $accent-blue: #8cc7ff;
+    $accent-cyan: #7cc3ff;
+    $accent-panel: #1d3b52;
+    $text-primary: #f7f9fb;
+    $text-secondary: #cfd8e1;
+    $text-muted: #9aa6b2;
+    $text-disabled: #7b91a3;
+
     Screen {
-        background: #0b0d10;
-        color: #edf1f5;
+        background: $surface-base;
+        color: $text-primary;
+        layers: chrome overlay;
     }
 
     #chrome {
+        layer: chrome;
         height: 1fr;
         padding: 1;
     }
 
     #step-bar {
         height: 4;
-        border: round #222832;
-        background: #11151b;
+        border: round $border-muted;
+        background: $surface-raised;
         padding: 0 1;
     }
 
     #step-title {
         height: 1;
-        color: #f7f9fb;
+        color: $text-primary;
         text-style: bold;
     }
 
     #step-subtitle {
         height: 1;
-        color: #9aa6b2;
+        color: $text-muted;
     }
 
     #workspace {
@@ -145,26 +159,36 @@ class AppShell(App[None]):
     }
 
     .panel {
-        border: round #242a34;
-        background: #131821;
+        border: round $border-muted;
+        background: $surface-panel;
     }
 
     .panel.focused {
-        border: round #8cc7ff;
-        background: #151d28;
+        border: round $accent-blue;
+        background: $surface-focus;
     }
 
     .panel-title {
         height: 1;
-        background: #171d26;
-        color: #f3f6f8;
+        background: $surface-title;
+        color: $text-primary;
         text-style: bold;
         padding: 0 1;
     }
 
     .card-body {
         padding: 0 1 1 1;
-        color: #cfd8e1;
+        color: $text-secondary;
+    }
+
+    #right-panel {
+        padding-top: 1;
+    }
+
+    #right-panel .panel-title,
+    #detail-body,
+    #right-status-body {
+        display: none;
     }
 
     KeyboardOptionList {
@@ -176,19 +200,19 @@ class AppShell(App[None]):
 
     KeyboardOptionList > .option-list--option {
         margin: 0;
-        padding: 0 1;
+        padding: 0 1 1 1;
         background: transparent;
-        color: #e7eef4;
+        color: $text-secondary;
         border: none;
     }
 
     KeyboardOptionList > .option-list--option-highlighted {
-        background: #1d3b52;
-        color: #ffffff;
+        background: $accent-panel;
+        color: $text-primary;
     }
 
     KeyboardOptionList > .option-list--option-disabled {
-        color: #7b91a3;
+        color: $text-disabled;
         background: transparent;
         text-style: bold;
     }
@@ -217,15 +241,15 @@ class AppShell(App[None]):
 
     #footer-bar {
         height: 3;
-        border: round #242a34;
-        background: #10141a;
+        border: round $border-muted;
+        background: $surface-raised;
         margin-top: 1;
         padding: 0 1;
     }
 
     #selection-summary {
         height: 1;
-        color: #f4fbff;
+        color: $text-primary;
     }
 
     #modal-panel.hidden {
@@ -233,7 +257,20 @@ class AppShell(App[None]):
     }
 
     #modal-panel {
-        margin: 1 1 0 1;
+        layer: overlay;
+        dock: top;
+        width: 100%;
+        height: 100%;
+        align: center middle;
+        border: none;
+        background: transparent;
+        padding: 0;
+    }
+
+    #modal-card {
+        width: 64;
+        max-width: 90%;
+        height: auto;
         padding-bottom: 1;
     }
 
@@ -245,23 +282,15 @@ class AppShell(App[None]):
         margin: 0 1;
     }
 
-    #solver-profile-input {
-        margin: 0 1;
-    }
-
-    #queue-concurrency-input {
-        margin: 0 1;
-    }
-
     .modal-field-label {
         padding: 0 1;
-        color: #7cc3ff;
+        color: $accent-cyan;
         text-style: bold;
     }
 
     #message-bar {
         height: 1;
-        color: #c7d7e4;
+        color: $text-secondary;
     }
 
     #bottom-strip {
@@ -271,12 +300,12 @@ class AppShell(App[None]):
 
     #status-bar {
         width: 1fr;
-        color: #98a7b5;
+        color: $text-muted;
     }
 
     #hint-bar {
         width: 1fr;
-        color: #8cc7ff;
+        color: $accent-blue;
         text-align: right;
     }
     """
@@ -290,9 +319,7 @@ class AppShell(App[None]):
         Binding("space", "run_or_resume", show=False),
         Binding("z", "toggle_selection", show=False),
         Binding("x", "clear_or_queue_control", show=False),
-        Binding("p", "open_preferences", show=False),
         Binding("r", "context_refresh", show=False),
-        Binding("s", "submit_current", show=False),
         Binding("enter", "confirm", show=False),
         Binding("escape", "escape_back", show=False),
     ]
@@ -304,7 +331,7 @@ class AppShell(App[None]):
         self.repo = TaskStoreRepository(self.store)
         self.config_service = ConfigService()
         preferences = self.config_service.load_user_preferences()
-        self.workflow = WorkflowEngine(self.repo)
+        self.workflow = WorkflowEngine(self.store)
         self.pta_service = PtaService()
         self.solver_service = SolverService()
         self.system_health_usecase = SystemHealthUseCase(
@@ -326,7 +353,6 @@ class AppShell(App[None]):
         self.state.data.problem_sets = []
         self.state.data.recent_tasks = []
         self.state.queue.current_task = None
-        self.state.current_problem_set_id = ""
         self.state.health = HealthState(
             pta_session_state="checking",
             api_state="checking",
@@ -334,7 +360,7 @@ class AppShell(App[None]):
         )
         self.state.message = "界面启动中。"
 
-        self.dispatcher = AppDispatcher(self.state, reduce, command_handler=self._handle_command)
+        self.dispatcher: AppDispatcher[AppState] = AppDispatcher(self.state, reduce, command_handler=self._handle_command)
         self.dispatcher.subscribe(self._on_state_changed)
 
         self.center_rows: list[ListRow] = []
@@ -344,7 +370,7 @@ class AppShell(App[None]):
         self.right_highlight = 0
         self.queue_action_cooldown_until = 0.0
         self.queue_refresh_signature: tuple[object, ...] | None = None
-        self.list_signatures: dict[str, tuple[tuple[str, bool, str], ...]] = {}
+        self.list_signatures: dict[str, tuple[tuple[str, object | None, bool, str], ...]] = {}
 
     def compose(self) -> ComposeResult:
         with Vertical(id="chrome"):
@@ -369,14 +395,11 @@ class AppShell(App[None]):
                     yield Static("", id="status-bar")
                     yield Static("", id="hint-bar")
         with Vertical(id="modal-panel", classes="panel hidden"):
-            yield Static("", id="modal-title", classes="panel-title")
-            yield Static("", id="modal-body")
-            yield Static("API Key", id="api-key-label", classes="modal-field-label")
-            yield Input(placeholder="在这里粘贴 API Key", id="api-key-input")
-            yield Static("求解配置", id="solver-profile-label", classes="modal-field-label")
-            yield Input(placeholder="focused 或 balanced", id="solver-profile-input")
-            yield Static("队列并发数", id="queue-concurrency-label", classes="modal-field-label")
-            yield Input(placeholder="1", id="queue-concurrency-input")
+            with Vertical(id="modal-card", classes="panel"):
+                yield Static("", id="modal-title", classes="panel-title")
+                yield Static("", id="modal-body")
+                yield Static("API Key", id="api-key-label", classes="modal-field-label")
+                yield Input(placeholder="粘贴 DeepSeek API Key", password=True, id="api-key-input")
 
     def on_mount(self) -> None:
         self.title = "FuckPTA"
@@ -397,14 +420,7 @@ class AppShell(App[None]):
         if isinstance(command, RefreshProblemSetsCommand):
             self.runner.submit(
                 command.group,
-                lambda: self._command_refresh_problem_sets(command.return_view, command.return_set_id),
-                self._post_action,
-            )
-            return
-        if isinstance(command, LoadProblemSetCommand):
-            self.runner.submit(
-                command.group,
-                lambda: self._command_load_problem_set(command.set_id, command.open_after),
+                lambda: self._command_refresh_problem_sets(command.return_view),
                 self._post_action,
             )
             return
@@ -436,7 +452,7 @@ class AppShell(App[None]):
         if isinstance(command, SavePreferencesCommand):
             self.runner.submit(
                 command.group,
-                lambda: self._command_save_preferences(command.preferences),
+                lambda: self._command_save_preferences(command.preferences, silent=command.silent),
                 self._post_action,
             )
             return
@@ -449,13 +465,6 @@ class AppShell(App[None]):
                 self._command_start_queue,
                 self._post_action,
                 concurrency=command.concurrency,
-            )
-            return
-        if isinstance(command, PrepareAttemptsViewCommand):
-            self.runner.submit(
-                command.group,
-                lambda: self._command_prepare_attempts_view(command.task_id, command.item_id),
-                self._post_action,
             )
             return
         if isinstance(command, SubmitCurrentAttemptCommand):
@@ -484,7 +493,7 @@ class AppShell(App[None]):
             actions.append(action("bootstrap.refresh_sets_requested"))
         return actions
 
-    def _command_refresh_problem_sets(self, return_view: str, return_set_id: str):
+    def _command_refresh_problem_sets(self, return_view: str):
         try:
             problem_sets = self.problem_set_usecase.refresh_problem_sets()
             problem_set_cards = self.problem_set_usecase.refresh_problem_set_cards(
@@ -493,41 +502,13 @@ class AppShell(App[None]):
             )
         except Exception as exc:
             return action("problem_sets.refresh.failed", error=str(exc))
-        current_problem_set_id = return_set_id
-        ordered_ids = [
-            str(read_value(item, "problem_set_id", default="") or "").strip()
-            for item in (problem_set_cards or [])
-            if str(read_value(item, "problem_set_id", default="") or "").strip()
-        ]
-        if not ordered_ids:
-            ordered_ids = [item.problem_set_id for item in problem_sets]
-        if current_problem_set_id not in set(ordered_ids):
-            current_problem_set_id = ordered_ids[0] if ordered_ids else ""
+        resolved_return_view = return_view if return_view == ScreenMode.QUEUE else ScreenMode.HOME
         return action(
             "problem_sets.refresh.completed",
             problem_sets=problem_sets,
             problem_set_cards=problem_set_cards,
-            return_view=return_view if return_view == ScreenMode.PROBLEMS and current_problem_set_id else ScreenMode.HOME,
-            current_problem_set_id=current_problem_set_id,
+            return_view=resolved_return_view,
             message="Problem sets refreshed.",
-        )
-
-    def _command_load_problem_set(self, set_id: str, open_after: bool):
-        try:
-            problems = self.problem_set_usecase.load_problem_set(set_id)
-            problem_cards = self.problem_set_usecase.load_problem_cards(
-                set_id,
-                selected_problem_ids=sorted(self.state.selected_problems_by_set.get(set_id, set())),
-                problems=problems,
-            )
-        except Exception as exc:
-            return action("problem_set.load.failed", set_id=set_id, error=str(exc), open_after=open_after)
-        return action(
-            "problem_set.load.completed",
-            set_id=set_id,
-            problems=problems,
-            problem_cards=problem_cards,
-            open_after=open_after,
         )
 
     def _command_open_manual_login_browser(self, resume_action: str | None):
@@ -550,11 +531,33 @@ class AppShell(App[None]):
             solver_profile=solver_profile,
             queue_concurrency=queue_concurrency,
         )
+        if result.configured:
+            try:
+                api_state, api_detail = self.solver_service.probe()
+            except Exception as exc:
+                api_state, api_detail = "failed", str(exc)
+            runtime = self.config_service.get_runtime_config()
+            if api_state == "ready":
+                result = ConfigurationResult(
+                    configured=True,
+                    message=f"API 配置已保存，测试通过：{api_detail or runtime.model or '可用'}。",
+                    preferences=result.preferences,
+                    api_state="ready",
+                    api_model=runtime.model,
+                )
+            else:
+                result = ConfigurationResult(
+                    configured=False,
+                    message=f"API 配置已保存，但测试失败：{api_detail or '连接失败'}。",
+                    preferences=result.preferences,
+                    api_state="failed",
+                    api_model=runtime.model,
+                )
         return action("config.save_api_config.completed", result=result)
 
-    def _command_save_preferences(self, preferences):
+    def _command_save_preferences(self, preferences, *, silent: bool = False):
         result = self.configuration_usecase.save_preferences(preferences)
-        return action("preferences.save.completed", result=result)
+        return action("preferences.save.completed", result=result, silent=silent)
 
     def _command_prepare_run(self):
         snapshot = selection_snapshot(self.state)
@@ -562,7 +565,6 @@ class AppShell(App[None]):
             prepared = self.queue_usecase.prepare_run(
                 snapshot,
                 problem_sets=self.state.data.problem_sets,
-                problem_cache=self.state.data.problem_cache,
                 preferences=self.state.preferences,
             )
         except Exception as exc:
@@ -577,7 +579,6 @@ class AppShell(App[None]):
             task=prepared.task,
             queue_snapshot=queue_snapshot,
             message=f"已准备队列：{prepared.set_count} 个题集 / {prepared.problem_count} 道题目。",
-            missing_cache=prepared.missing_cache,
         )
 
     def _command_start_queue(self):
@@ -602,28 +603,6 @@ class AppShell(App[None]):
             task=plan.event.task,
             queue_snapshot=queue_snapshot,
             message=plan.event.message,
-        )
-
-    def _command_prepare_attempts_view(self, task_id: str, item_id: str):
-        task = self.state.queue.current_task
-        if task is None or task.task_id != task_id:
-            return action(
-                "attempts.loaded",
-                attempts=[],
-                attempt_list_snapshot=None,
-                message="当前没有可用任务。",
-            )
-        item = next((candidate for candidate in task.items if candidate.item_id == item_id), None)
-        attempts = self.workflow.load_attempts_for_item(task, item)
-        if item is not None:
-            current_index = next((index for index, candidate in enumerate(task.items) if candidate.item_id == item.item_id), task.current_index)
-            task.current_index = current_index
-        attempt_list_snapshot = self.queue_usecase.get_current_attempts(task)
-        return action(
-            "attempts.loaded",
-            attempts=attempts,
-            attempt_list_snapshot=attempt_list_snapshot,
-            message=f"已加载 {len(attempts)} 条尝试记录。",
         )
 
     def _refresh_current_attempt_preview(self) -> None:
@@ -747,15 +726,12 @@ class AppShell(App[None]):
         body = self.query_one("#modal-body", Static)
         api_label = self.query_one("#api-key-label", Static)
         api_input = self.query_one("#api-key-input", Input)
-        solver_label = self.query_one("#solver-profile-label", Static)
-        solver_input = self.query_one("#solver-profile-input", Input)
-        queue_label = self.query_one("#queue-concurrency-label", Static)
-        queue_input = self.query_one("#queue-concurrency-input", Input)
         if modal_panel is None:
             panel.set_class(True, "hidden")
             title.update("")
             body.update("")
-            for widget in (api_label, api_input, solver_label, solver_input, queue_label, queue_input):
+            self._clear_api_input_value(api_input)
+            for widget in (api_label, api_input):
                 widget.display = False
             self._clear_form_input_target()
             self._clear_stale_input_focus()
@@ -766,20 +742,12 @@ class AppShell(App[None]):
         body.update(modal_panel.body)
         api_label.display = modal_panel.show_api_key_input
         api_input.display = modal_panel.show_api_key_input
-        solver_label.display = modal_panel.show_solver_profile_input
-        solver_input.display = modal_panel.show_solver_profile_input
-        queue_label.display = modal_panel.show_queue_concurrency_input
-        queue_input.display = modal_panel.show_queue_concurrency_input
         if modal_panel.show_api_key_input:
             if api_input.value != self.state.onboarding.api_key_input:
                 api_input.value = self.state.onboarding.api_key_input
-        if modal_panel.show_solver_profile_input:
-            if solver_input.value != self.state.onboarding.solver_profile_input:
-                solver_input.value = self.state.onboarding.solver_profile_input
-        if modal_panel.show_queue_concurrency_input:
-            if queue_input.value != self.state.onboarding.queue_concurrency_input:
-                queue_input.value = self.state.onboarding.queue_concurrency_input
-        visible_inputs = [widget for widget in (api_input, solver_input, queue_input) if widget.display]
+        else:
+            self._clear_api_input_value(api_input)
+        visible_inputs = [widget for widget in (api_input,) if widget.display]
         focused = getattr(self.screen, "focused", None)
         if not visible_inputs:
             self._clear_form_input_target()
@@ -799,7 +767,7 @@ class AppShell(App[None]):
 
     def _refresh_list(self, widget_id: str, rows: list[ListRow], highlight: int) -> None:
         widget = self.query_one(f"#{widget_id}", KeyboardOptionList)
-        signature = tuple((row.prompt, row.disabled, row.row_id) for row in rows)
+        signature = tuple((str(row.prompt), getattr(row.prompt, "visual", None), row.disabled, row.row_id) for row in rows)
         if self.list_signatures.get(widget_id) != signature:
             widget.clear_options()
             for row in rows:
@@ -814,7 +782,7 @@ class AppShell(App[None]):
         center = self.query_one("#center-panel", Vertical)
         right = self.query_one("#right-panel", Vertical)
         center.set_class(self.state.focus_region == "center", "focused")
-        right.set_class(False, "focused")
+        right.set_class(self.state.focus_region == "right", "focused")
 
     def _modal_input_ids(self) -> list[str]:
         if self.modal_panel is None:
@@ -822,10 +790,10 @@ class AppShell(App[None]):
         return list(self.modal_panel.input_ids)
 
     def _is_form_page(self) -> bool:
-        return self.state.center_view == ScreenMode.API_CONFIG
+        return self.state.modal_state == ModalState.API_CONFIG_MODAL
 
     def _is_form_editing(self) -> bool:
-        return self._is_form_page() and self.state.modal_state is None and self.state.focus_region == "modal" and bool(self.active_form_input_id)
+        return self.state.modal_state == ModalState.API_CONFIG_MODAL and self.state.focus_region == "modal"
 
     def _enter_form_edit_mode(self, widget_id: str) -> None:
         if not self._is_form_page():
@@ -841,6 +809,10 @@ class AppShell(App[None]):
 
     def _clear_form_input_target(self) -> None:
         self.active_form_input_id = None
+
+    def _clear_api_input_value(self, api_input: Input) -> None:
+        if api_input.value:
+            api_input.value = ""
 
     def _focus_first_modal_input(self) -> None:
         input_ids = self._modal_input_ids()
@@ -894,21 +866,15 @@ class AppShell(App[None]):
         self._focus_first_modal_input()
 
     def _save_modal_inputs(self) -> None:
-        if self.state.center_view != ScreenMode.API_CONFIG:
+        if self.state.modal_state != ModalState.API_CONFIG_MODAL:
             return
-        api_key = ""
-        solver_profile = ""
-        queue_concurrency = ""
-        if self.state.center_view == ScreenMode.API_CONFIG:
-            api_key = self.query_one("#api-key-input", Input).value
-        solver_profile = self.query_one("#solver-profile-input", Input).value
-        queue_concurrency = self.query_one("#queue-concurrency-input", Input).value
+        api_input = self.query_one("#api-key-input", Input)
+        api_key = api_input.value
+        self._clear_api_input_value(api_input)
         self.dispatcher.dispatch(
             action(
                 "onboarding.save_api_config.requested",
                 api_key=api_key,
-                solver_profile=solver_profile,
-                queue_concurrency=queue_concurrency,
             )
         )
 
@@ -919,7 +885,60 @@ class AppShell(App[None]):
                 self.query_one("#status-bar", Static).update(present_status(self.state))
             except NoMatches:
                 return
+            if self._animated_loading_view_visible():
+                self._refresh_animated_surfaces()
+                return
             self._refresh_live_queue_view()
+
+    def _refresh_animated_surfaces(self) -> None:
+        try:
+            center_panel = present_center_panel(self.state)
+            right_panel = present_right_panel(self.state)
+            self.center_rows = center_panel.rows
+            self.right_rows = right_panel.supplement_rows
+            self._refresh_list("center-list", self.center_rows, self.state.center_index(self.state.center_view))
+            self._refresh_list("right-list", self.right_rows, self.right_highlight)
+            self.query_one("#step-title", Static).update(center_panel.step_title or center_panel.title)
+            self.query_one("#step-subtitle", Static).update(center_panel.step_subtitle)
+            self.query_one("#center-title", Static).update(center_panel.title)
+            self.query_one("#detail-title", Static).update(right_panel.detail_title)
+            self.query_one("#detail-body", Static).update(right_panel.detail_body)
+            self.query_one("#right-title", Static).update(right_panel.supplement_title)
+            self.query_one("#right-status-title", Static).update(right_panel.status_title)
+            self.query_one("#right-status-body", Static).update(right_panel.status_body)
+            self.query_one("#selection-summary", Static).update(center_panel.footer_summary)
+        except NoMatches:
+            return
+
+    def _animated_loading_view_visible(self) -> bool:
+        return bool(
+            is_startup_loading_screen(self.state)
+            or is_queue_preparation_loading_screen(self.state)
+            or self._right_status_animation_visible()
+            or self._queue_status_animation_visible()
+        )
+
+    def _right_status_animation_visible(self) -> bool:
+        snapshot = select_health_snapshot(self.state)
+        if snapshot is not None:
+            api_state = str(read_value(read_value(snapshot, "api", default=None), "state", default="") or "").strip()
+            pta_state = str(read_value(read_value(snapshot, "pta", default=None), "state", default="") or "").strip()
+        else:
+            api_state = str(getattr(getattr(self.state, "health", None), "api_state", "") or "").strip()
+            pta_state = str(getattr(getattr(self.state, "health", None), "pta_session_state", "") or "").strip()
+        return api_state == "checking" or pta_state in {"checking", "logging_in"}
+
+    def _queue_status_animation_visible(self) -> bool:
+        if self.state.center_view != ScreenMode.QUEUE:
+            return False
+        task = self.state.queue.current_task
+        if task is not None:
+            return any(status_is_animated(getattr(item, "status", "")) for item in task.items)
+        snapshot = select_queue_snapshot(self.state)
+        items = read_value(snapshot, "items", default=[]) if snapshot is not None else []
+        if not isinstance(items, list):
+            return False
+        return any(status_is_animated(read_value(item, "status", "status_badge", default="")) for item in items)
 
     def _refresh_live_queue_view(self) -> None:
         if not self._live_queue_refresh_enabled():
@@ -1025,17 +1044,19 @@ class AppShell(App[None]):
         return any(not row.disabled for row in self.right_rows)
 
     def _page_allows_right_focus(self, center_panel=None) -> bool:
-        return False
+        return self.state.modal_state is None and self._region_has_real_actions("right")
 
     def _normalize_navigation_state(self, *, center_panel=None) -> None:
         self.state.set_center_index(
             self.state.center_view,
             self._normalize_row_index(self.center_rows, self.state.center_index(self.state.center_view)),
         )
-        self.right_highlight = 0
-        if self.state.focus_region not in {"center", "modal"}:
+        self.right_highlight = self._normalize_row_index(self.right_rows, self.right_highlight) if self.right_rows else 0
+        if self.state.focus_region not in {"center", "right", "modal"}:
             self.state.focus_region = "center"
-        if not self._is_form_page() or self.state.modal_state is not None:
+        if self.state.focus_region == "right" and not self._page_allows_right_focus(center_panel=center_panel):
+            self.state.focus_region = "center"
+        if not self._is_form_page() or (self.state.modal_state is not None and self.state.modal_state != ModalState.API_CONFIG_MODAL):
             self._clear_form_input_target()
             self._clear_stale_input_focus()
 
@@ -1081,12 +1102,6 @@ class AppShell(App[None]):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "api-key-input":
             self.dispatcher.dispatch(action("onboarding.api_key_input.changed", value=event.value))
-        elif event.input.id == "solver-profile-input":
-            if self.state.center_view == ScreenMode.API_CONFIG:
-                self.dispatcher.dispatch(action("onboarding.solver_profile.changed", value=event.value))
-        elif event.input.id == "queue-concurrency-input":
-            if self.state.center_view == ScreenMode.API_CONFIG:
-                self.dispatcher.dispatch(action("onboarding.queue_concurrency.changed", value=event.value))
         else:
             return
 
@@ -1111,10 +1126,22 @@ class AppShell(App[None]):
         self._rebuild_all()
 
     def action_move_left(self) -> None:
-        self.action_escape_back()
+        if self.state.modal_state is not None:
+            return
+        if self.state.focus_region == "right":
+            self.dispatcher.dispatch(action("focus.set", focus_region="center"))
+            return
+        if self.state.focus_region == "modal" and not self._is_form_editing():
+            self._restore_form_list_focus()
 
     def action_move_right(self) -> None:
-        self.action_confirm()
+        if self.state.modal_state is not None:
+            return
+        if self.state.focus_region == "modal":
+            return
+        self._normalize_navigation_state()
+        if self.state.focus_region == "center" and self._page_allows_right_focus():
+            self.dispatcher.dispatch(action("focus.set", focus_region="right"))
 
     def action_focus_next_region(self) -> None:
         if self.state.modal_state is not None:
@@ -1137,12 +1164,12 @@ class AppShell(App[None]):
         if self.state.modal_state is not None:
             self.dispatcher.dispatch(action("modal.cancel"))
             return
-        if self.state.focus_region == "modal" and self.state.center_view in {ScreenMode.API_CONFIG, ScreenMode.PREFERENCES}:
-            self._restore_form_list_focus()
-            return
         self.dispatcher.dispatch(action("navigation.back"))
 
     def action_confirm(self) -> None:
+        if self.state.modal_state == ModalState.API_CONFIG_MODAL and self._is_form_editing():
+            self._confirm_modal_input()
+            return
         if self.state.modal_state is not None:
             self.dispatcher.dispatch(action("modal.confirm"))
             return
@@ -1152,79 +1179,15 @@ class AppShell(App[None]):
             return
         if self.state.focus_region == "modal":
             self._restore_form_list_focus()
+        if self.state.focus_region == "right":
+            row = self._current_right_row()
+            if not row.disabled:
+                self._handle_right_row(row.row_id)
+            return
         row = self._current_center_row()
         row_id = row.row_id
         if self.state.center_view == ScreenMode.HOME:
             self._handle_home_row(row_id)
-            return
-        if self.state.center_view == ScreenMode.API_CONFIG:
-            if row_id == "api-edit-key":
-                self._enter_form_edit_mode("api-key-input")
-                return
-            if row_id == "api-edit-solver":
-                self._enter_form_edit_mode("solver-profile-input")
-                return
-            if row_id == "api-edit-queue":
-                self._enter_form_edit_mode("queue-concurrency-input")
-                return
-            if row_id == "api-save":
-                self._save_modal_inputs()
-                return
-            if row_id == "api-back":
-                self.action_escape_back()
-                return
-            return
-        if self.state.center_view == ScreenMode.PTA_LOGIN:
-            if row_id == "login-open-browser":
-                self.dispatcher.dispatch(action("auth.open_manual_login.requested", resume_action="refresh_problem_sets"))
-                return
-            if row_id == "login-confirm":
-                self.dispatcher.dispatch(action("auth.confirm_manual_login.requested"))
-                return
-            if row_id == "login-back":
-                self.action_escape_back()
-                return
-            return
-        if self.state.center_view == ScreenMode.PREFERENCES:
-            if row_id == "settings-open-api":
-                self.dispatcher.dispatch(action("navigation.open_api_config"))
-                return
-            if row_id == "settings-open-login":
-                self.dispatcher.dispatch(action("navigation.open_pta_login"))
-                return
-            if row_id == "settings-back":
-                self.action_escape_back()
-                return
-            return
-        if self.state.center_view == ScreenMode.SETS:
-            if row_id:
-                self.dispatcher.dispatch(
-                    action(
-                        "navigation.open_set",
-                        set_id=row_id,
-                        cached=row_id in self.state.data.problem_cache,
-                        open_after=True,
-                    )
-                )
-            return
-        if self.state.center_view == ScreenMode.PROBLEMS:
-            if row_id == "problems-start-run":
-                self.dispatcher.dispatch(action("run.requested"))
-                return
-            if row_id == "problems-clear-selection":
-                self.dispatcher.dispatch(action("selection.clear"))
-                return
-            if row_id.startswith("problem:"):
-                self.dispatcher.dispatch(action("selection.toggle_problem", set_id=self.state.current_problem_set_id, problem_id=row_id))
-                return
-            if row_id:
-                self.dispatcher.dispatch(
-                    action(
-                        "selection.toggle_problem",
-                        set_id=self.state.current_problem_set_id,
-                        problem_id=row_id,
-                    )
-                )
             return
         if self.state.center_view == ScreenMode.QUEUE:
             if row_id == "queue-submit-current":
@@ -1240,9 +1203,6 @@ class AppShell(App[None]):
                 self._rebuild_all()
                 return
             return
-        if self.state.center_view == ScreenMode.ATTEMPTS:
-            return
-
     def action_run_or_resume(self) -> None:
         if self.state.modal_state is not None:
             return
@@ -1262,12 +1222,7 @@ class AppShell(App[None]):
                 return
             self.dispatcher.dispatch(action("queue.start.requested"))
             return
-        if self.state.center_view == ScreenMode.REVIEW_SELECTION:
-            self.dispatcher.dispatch(action("run.confirmed"))
-            return
-        if self.state.center_view not in {ScreenMode.SETS, ScreenMode.PROBLEMS}:
-            return
-        self.dispatcher.dispatch(action("run.requested"))
+        return
 
     def action_toggle_selection(self) -> None:
         self._normalize_navigation_state()
@@ -1278,20 +1233,6 @@ class AppShell(App[None]):
             if row.row_id and not row.disabled and not row.row_id.startswith("home-"):
                 self.dispatcher.dispatch(action("selection.toggle_set", set_id=row.row_id))
             return
-        if self.state.center_view == ScreenMode.SETS and row.row_id:
-            self.dispatcher.dispatch(action("selection.toggle_set", set_id=row.row_id))
-        elif self.state.center_view == ScreenMode.PROBLEMS and row.row_id:
-            self.dispatcher.dispatch(
-                action(
-                    "selection.toggle_problem",
-                    set_id=self.state.current_problem_set_id,
-                    problem_id=row.row_id,
-                )
-            )
-        elif self.state.center_view == ScreenMode.REVIEW_SELECTION and row.row_id.startswith("problem:"):
-            _, set_id, problem_id = row.row_id.split(":", 2)
-            self.dispatcher.dispatch(action("selection.remove_pending", set_id=set_id, problem_id=problem_id))
-
     def action_toggle_right_panel(self) -> None:
         self._normalize_navigation_state()
         if self._page_allows_right_focus():
@@ -1303,23 +1244,9 @@ class AppShell(App[None]):
         if self.state.center_view == ScreenMode.HOME:
             self.dispatcher.dispatch(action("selection.clear"))
             return
-        if self.state.center_view in {ScreenMode.SETS, ScreenMode.PROBLEMS, ScreenMode.REVIEW_SELECTION}:
-            self.dispatcher.dispatch(action("selection.clear"))
-            return
         if self.state.center_view == ScreenMode.QUEUE:
             self.dispatcher.dispatch(action("queue.pause.requested"))
             return
-        if self.state.center_view == ScreenMode.ATTEMPTS:
-            self.dispatcher.dispatch(action("navigation.back"))
-
-    def action_submit_current(self) -> None:
-        if self.state.center_view == ScreenMode.QUEUE:
-            self.dispatcher.dispatch(action("queue.submit.requested"))
-
-    def action_open_preferences(self) -> None:
-        if self.state.modal_state is not None:
-            return
-        self.dispatcher.dispatch(action("preferences.open"))
 
     def action_context_refresh(self) -> None:
         if self.state.center_view == ScreenMode.HOME:
@@ -1327,26 +1254,6 @@ class AppShell(App[None]):
                 action(
                     "problem_sets.refresh.requested",
                     return_view=ScreenMode.HOME,
-                    return_set_id=self.state.current_problem_set_id,
-                )
-            )
-            return
-        if self.state.center_view == ScreenMode.PROBLEMS and self.state.current_problem_set_id:
-            self.dispatcher.dispatch(
-                action(
-                    "navigation.open_set",
-                    set_id=self.state.current_problem_set_id,
-                    cached=False,
-                    open_after=True,
-                )
-            )
-            return
-        if self.state.center_view == ScreenMode.REVIEW_SELECTION:
-            self.dispatcher.dispatch(
-                action(
-                    "problem_sets.refresh.requested",
-                    return_view=ScreenMode.HOME,
-                    return_set_id=self.state.current_problem_set_id,
                 )
             )
             return
@@ -1354,38 +1261,32 @@ class AppShell(App[None]):
             action(
                 "problem_sets.refresh.requested",
                 return_view=self.state.center_view,
-                return_set_id=self.state.current_problem_set_id,
             )
         )
 
     def action_confirm_login(self) -> None:
         self.dispatcher.dispatch(action("auth.confirm_manual_login.requested"))
 
-    def action_attempt_detail_result(self) -> None:
-        if self.state.center_view == ScreenMode.ATTEMPTS:
-            self.dispatcher.dispatch(action("attempts.detail_mode.set", mode="result"))
-
-    def action_attempt_detail_code(self) -> None:
-        if self.state.center_view == ScreenMode.ATTEMPTS:
-            self.dispatcher.dispatch(action("attempts.detail_mode.set", mode="code"))
-
-    def action_attempt_detail_diff(self) -> None:
-        if self.state.center_view == ScreenMode.ATTEMPTS:
-            self.dispatcher.dispatch(action("attempts.detail_mode.set", mode="diff"))
-
-    def action_attempt_detail_prompt(self) -> None:
-        if self.state.center_view == ScreenMode.ATTEMPTS:
-            self.dispatcher.dispatch(action("attempts.detail_mode.set", mode="prompt"))
-
     def _handle_home_row(self, row_id: str) -> None:
         if row_id == "home-open-queue":
             self.dispatcher.dispatch(action("navigation.open_queue"))
             return
-        if row_id == "home-open-preferences":
-            self.dispatcher.dispatch(action("preferences.open"))
-            return
         if row_id and not row_id.startswith("home-"):
             self.dispatcher.dispatch(action("selection.toggle_set", set_id=row_id))
+            return
+
+    def _handle_right_row(self, row_id: str) -> None:
+        if row_id == "right-pta-status":
+            self.dispatcher.dispatch(action("navigation.open_pta_login"))
+            return
+        if row_id == "right-api-status":
+            self.dispatcher.dispatch(action("navigation.open_api_config"))
+            return
+        if row_id == "right-pref-skip-accepted":
+            self.dispatcher.dispatch(action("preferences.skip_accepted.toggle_requested"))
+            return
+        if row_id == "right-pref-auto-retry":
+            self.dispatcher.dispatch(action("preferences.retry_profile.toggle_requested"))
             return
 
     def _queue_submit_available(self) -> bool:
