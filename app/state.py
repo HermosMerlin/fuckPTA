@@ -5,12 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, TaskRun, UserPreferences
+from app_models import AttemptRecord, ProblemSetSummary, TaskRun, UserPreferences
 from domain.enums import (
     FocusRegion,
     ModalState,
     OnboardingStep,
-    ProblemSetLoadState,
     QueueLifecycle,
     RightPanelMode,
     ScreenMode,
@@ -83,7 +82,6 @@ class OnboardingState:
 @dataclass(slots=True)
 class NavigationEntry:
     screen: str
-    current_problem_set_id: str = ""
     center_index: int = 0
     focus_region: str = FocusRegion.CENTER
 
@@ -92,14 +90,12 @@ class NavigationEntry:
 class NavigationState:
     screen: str = ScreenMode.HOME
     focus_region: str = FocusRegion.CENTER
-    current_problem_set_id: str = ""
     stack: list[NavigationEntry] = field(default_factory=list)
 
 
 @dataclass(slots=True)
 class SelectionState:
     selected_set_ids: set[str] = field(default_factory=set)
-    selected_problem_ids_by_set: dict[str, set[str]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -120,7 +116,6 @@ class UiState:
     notice_content: str = ""
     right_panel_mode: str = RightPanelMode.SUMMARY
     detail_expanded: bool = False
-    attempt_detail_mode: str = "result"
     status_animation_index: int = 0
     message: str = ""
     health_snapshot: object | None = None
@@ -136,18 +131,12 @@ class UiState:
 @dataclass(slots=True)
 class DataState:
     problem_sets: list[ProblemSetSummary] = field(default_factory=list)
-    problem_cache: dict[str, list[ProblemSummary]] = field(default_factory=dict)
     recent_tasks: list[TaskRun] = field(default_factory=list)
     attempts_for_current_item: list[AttemptRecord] = field(default_factory=list)
     current_attempt_preview: str = ""
     current_attempt_preview_item_id: str = ""
     current_attempt_preview_attempt_id: str = ""
-    problem_load_state_by_set: dict[str, str] = field(default_factory=dict)
-    problem_load_error_by_set: dict[str, str] = field(default_factory=dict)
-    loading_problem_set_id: str = ""
     problem_set_cards: object | None = None
-    problem_cards_by_set: dict[str, object] = field(default_factory=dict)
-    attempt_list_snapshot: object | None = None
 
 
 @dataclass(slots=True)
@@ -196,14 +185,6 @@ class AppState:
         self.navigation.focus_region = value
 
     @property
-    def current_problem_set_id(self) -> str:
-        return self.navigation.current_problem_set_id
-
-    @current_problem_set_id.setter
-    def current_problem_set_id(self, value: str) -> None:
-        self.navigation.current_problem_set_id = value
-
-    @property
     def queue_state(self) -> str:
         return self.queue.lifecycle
 
@@ -228,14 +209,6 @@ class AppState:
         self.ui.right_panel_mode = value
 
     @property
-    def loading_problem_set_id(self) -> str:
-        return self.data.loading_problem_set_id
-
-    @loading_problem_set_id.setter
-    def loading_problem_set_id(self, value: str) -> None:
-        self.data.loading_problem_set_id = value
-
-    @property
     def message(self) -> str:
         return self.ui.message
 
@@ -250,14 +223,6 @@ class AppState:
     @selected_sets.setter
     def selected_sets(self, value: set[str]) -> None:
         self.selection.selected_set_ids = value
-
-    @property
-    def selected_problems_by_set(self) -> dict[str, set[str]]:
-        return self.selection.selected_problem_ids_by_set
-
-    @selected_problems_by_set.setter
-    def selected_problems_by_set(self, value: dict[str, set[str]]) -> None:
-        self.selection.selected_problem_ids_by_set = value
 
     @property
     def pause_requested(self) -> bool:
@@ -294,7 +259,6 @@ class AppState:
         self.navigation.stack.append(
             NavigationEntry(
                 screen=self.center_view,
-                current_problem_set_id=self.current_problem_set_id,
                 center_index=self.center_index(),
                 focus_region=self.focus_region,
             )
@@ -307,7 +271,6 @@ class AppState:
 
     def restore_navigation(self, entry: NavigationEntry) -> None:
         self.center_view = entry.screen
-        self.current_problem_set_id = entry.current_problem_set_id
         self.set_center_index(entry.screen, entry.center_index)
         self.focus_region = entry.focus_region
 
@@ -318,16 +281,10 @@ class AppState:
         self.focus_region = FocusRegion.CENTER
 
     def selection_count(self) -> int:
-        return len(self.selected_sets) + sum(len(items) for items in self.selected_problems_by_set.values())
+        return len(self.selected_sets)
 
-    def selection_snapshot(self) -> tuple[list[str], dict[str, list[str]]]:
-        full_set_ids = sorted(self.selected_sets)
-        subset_problem_ids = {
-            set_id: sorted(problem_ids)
-            for set_id, problem_ids in self.selected_problems_by_set.items()
-            if problem_ids
-        }
-        return full_set_ids, subset_problem_ids
+    def selection_snapshot(self) -> list[str]:
+        return sorted(self.selected_sets)
 
     def sync_onboarding_preferences(self) -> None:
         self.onboarding.solver_profile_input = self.preferences.solver_profile

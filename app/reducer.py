@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 
 from app_models import UserPreferences
-from domain.enums import OnboardingStep, ProblemSetLoadState, QueueLifecycle, ScreenMode
+from domain.enums import ModalState, OnboardingStep, QueueLifecycle, ScreenMode
 
 from .actions import Action
 from .commands import (
     BootstrapCheckCommand,
     ConfirmManualLoginCommand,
-    LoadProblemSetCommand,
     OpenManualLoginBrowserCommand,
-    PrepareAttemptsViewCommand,
     PrepareRunCommand,
     RefreshProblemSetsCommand,
     SaveApiConfigCommand,
@@ -22,13 +21,11 @@ from .commands import (
     SubmitCurrentAttemptCommand,
 )
 from .reducer_helpers import (
-    apply_attempts_loaded,
     apply_health_snapshot as _apply_health_snapshot,
     apply_queue_view,
     auth_notice_body as _auth_notice_body,
     auth_notice_title as _auth_notice_title,
     auth_success_acknowledged_message,
-    auth_success_notice_body,
     clear_attempt_buffers,
     clear_selection,
     close_modal as _close_modal,
@@ -37,20 +34,16 @@ from .reducer_helpers import (
     effective_api_state as _effective_api_state,
     effective_pta_state as _effective_pta_state,
     legacy_health_ready as _legacy_health_ready,
-    open_api_config_exit_confirm,
+    open_api_config_modal,
     open_notice as _open_notice,
     open_page as _open_page,
-    open_pta_login_exit_confirm,
-    prepare_attempt_refresh,
-    problem_set_card_ids as _problem_set_card_ids,
+    open_pta_login_modal,
     queue_snapshot_current_index as _queue_snapshot_current_index,
+    safe_return_view,
     snapshot_api_state as _snapshot_api_state,
     snapshot_pta_state as _snapshot_pta_state,
     sync_health_snapshot as _sync_health_snapshot,
-    sync_problem_card_selection as _sync_problem_card_selection,
     sync_problem_set_card_selection as _sync_problem_set_card_selection,
-    sync_queue_task_index as _sync_queue_task_index,
-    toggle_problem_selection,
     toggle_set_selection,
     restore_navigation_or_home,
     modal_follow_up,
@@ -58,11 +51,13 @@ from .reducer_helpers import (
 from .state import AppState, QUEUE_PAUSED, QUEUE_PAUSE_REQUESTED, QUEUE_RUNNING
 
 
+_REFRESH_PRESERVED_VIEWS = {ScreenMode.QUEUE}
+
+
 def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     next_state = deepcopy(state)
     commands: list[object] = []
     payload = action.payload
-
     if action.type == "bootstrap.requested":
         next_state.startup_phase = "booting"
         _sync_health_snapshot(
@@ -109,7 +104,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             RefreshProblemSetsCommand(
                 group="problem_sets",
                 return_view=ScreenMode.HOME,
-                return_set_id=next_state.current_problem_set_id,
             )
         )
         return next_state, commands
@@ -137,12 +131,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
     if action.type == "navigation.back":
         if next_state.modal_state is not None:
             return reduce(next_state, Action(type="modal.cancel"))
-        if next_state.center_view == ScreenMode.API_CONFIG:
-            open_api_config_exit_confirm(next_state)
-            return next_state, commands
-        if next_state.center_view == ScreenMode.PTA_LOGIN:
-            open_pta_login_exit_confirm(next_state)
-            return next_state, commands
         restore_navigation_or_home(next_state)
         return next_state, commands
 
@@ -157,54 +145,27 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         return next_state, commands
 
     if action.type == "navigation.open_api_config":
-        _open_page(next_state, ScreenMode.API_CONFIG, index=int(payload.get("index", 0)))
+        open_api_config_modal(next_state)
         return next_state, commands
 
     if action.type == "navigation.open_pta_login":
-        _open_page(next_state, ScreenMode.PTA_LOGIN, index=int(payload.get("index", 0)))
+        open_pta_login_modal(next_state)
         return next_state, commands
 
     if action.type == "navigation.open_preferences":
-        _open_page(next_state, ScreenMode.PREFERENCES, index=int(payload.get("index", 0)))
-        next_state.sync_onboarding_preferences()
-        return next_state, commands
-
-    if action.type == "navigation.open_sets":
-        _open_page(next_state, ScreenMode.SETS, index=int(payload.get("index", next_state.center_index(ScreenMode.SETS))))
-        return next_state, commands
+        return reduce(next_state, Action(type="navigation.open_api_config"))
 
     if action.type == "navigation.open_queue":
         if next_state.queue.current_task is None and next_state.queue.snapshot is None:
             next_state.message = "当前没有可恢复的队列。"
             return next_state, commands
+        current_task_index = next_state.queue.current_task.current_index if next_state.queue.current_task is not None else 0
+        snapshot_index = _queue_snapshot_current_index(next_state.queue.snapshot) if next_state.queue.snapshot is not None else None
         _open_page(
             next_state,
             ScreenMode.QUEUE,
-            index=int(payload.get("index", (_queue_snapshot_current_index(next_state.queue.snapshot) if next_state.queue.snapshot is not None else next_state.queue.current_task.current_index) or 0)),
+            index=int(payload.get("index", snapshot_index if snapshot_index is not None else current_task_index) or 0),
         )
-        return next_state, commands
-
-    if action.type == "navigation.open_set":
-        set_id = str(payload["set_id"])
-        if next_state.center_view != ScreenMode.PROBLEMS or next_state.current_problem_set_id != set_id:
-            next_state.push_navigation()
-        next_state.center_view = ScreenMode.PROBLEMS
-        next_state.current_problem_set_id = set_id
-        next_state.focus_region = "center"
-        next_state.set_center_index(ScreenMode.PROBLEMS, 0)
-        if payload.get("cached", False):
-            next_state.loading_problem_set_id = ""
-            next_state.data.problem_load_state_by_set[set_id] = ProblemSetLoadState.READY
-        else:
-            next_state.loading_problem_set_id = set_id
-            next_state.data.problem_load_state_by_set[set_id] = ProblemSetLoadState.LOADING
-            commands.append(
-                LoadProblemSetCommand(
-                    group="problem_sets",
-                    set_id=set_id,
-                    open_after=bool(payload.get("open_after", True)),
-                )
-            )
         return next_state, commands
 
     if action.type == "problem_sets.refresh.requested":
@@ -219,13 +180,14 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         commands.append(
             RefreshProblemSetsCommand(
                 group="problem_sets",
-                return_view=str(payload.get("return_view", next_state.center_view)),
-                return_set_id=str(payload.get("return_set_id", next_state.current_problem_set_id)),
+                return_view=safe_return_view(payload.get("return_view", next_state.center_view)),
             )
         )
         return next_state, commands
 
     if action.type == "problem_sets.refresh.completed":
+        preserved_view = next_state.center_view if next_state.center_view in _REFRESH_PRESERVED_VIEWS else ""
+        preserved_focus = next_state.focus_region
         next_state.data.problem_sets = list(payload["problem_sets"])
         next_state.data.problem_set_cards = payload.get("problem_set_cards")
         next_state.health.pta_session_state = "readable"
@@ -238,23 +200,18 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
             runtime_detail=str(payload.get("message", "题集已刷新。")),
         )
         next_state.errors.refresh_error = ""
-        _close_modal(next_state)
-        next_state.loading_problem_set_id = ""
+        if not preserved_view:
+            _close_modal(next_state)
         next_state.onboarding.active = False
         next_state.onboarding.step = OnboardingStep.DONE
         next_state.startup_phase = "ready"
-        current_problem_set_id = str(payload.get("current_problem_set_id", next_state.current_problem_set_id))
-        available_ids = _problem_set_card_ids(next_state.data.problem_set_cards)
-        if not available_ids:
-            available_ids = [item.problem_set_id for item in next_state.data.problem_sets]
-        if current_problem_set_id not in set(available_ids):
-            current_problem_set_id = available_ids[0] if available_ids else ""
-        next_state.current_problem_set_id = current_problem_set_id
-        next_state.center_view = str(payload.get("return_view", ScreenMode.HOME))
-        if next_state.center_view == ScreenMode.ONBOARDING:
-            next_state.center_view = ScreenMode.HOME
-        next_state.set_center_index(next_state.center_view, 0)
-        next_state.focus_region = "center"
+        if preserved_view:
+            next_state.center_view = preserved_view
+            next_state.focus_region = preserved_focus
+        else:
+            next_state.center_view = safe_return_view(payload.get("return_view", ScreenMode.HOME))
+            next_state.set_center_index(next_state.center_view, 0)
+            next_state.focus_region = "center"
         next_state.message = str(payload.get("message", "题集已刷新。"))
         return next_state, commands
 
@@ -274,72 +231,9 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         _open_notice(next_state, title="题集刷新失败", body=error)
         return next_state, commands
 
-    if action.type == "problem_set.load.completed":
-        set_id = str(payload["set_id"])
-        next_state.data.problem_cache[set_id] = list(payload["problems"])
-        card_models = payload.get("problem_cards")
-        if card_models is not None:
-            next_state.data.problem_cards_by_set[set_id] = card_models
-        next_state.data.problem_load_state_by_set[set_id] = ProblemSetLoadState.READY
-        next_state.data.problem_load_error_by_set.pop(set_id, None)
-        next_state.loading_problem_set_id = ""
-        next_state.current_problem_set_id = set_id
-        if payload.get("open_after", False):
-            next_state.center_view = ScreenMode.PROBLEMS
-        next_state.health.pta_session_state = "readable"
-        next_state.health.pta_message = "题目列表已加载。"
-        _sync_health_snapshot(
-            next_state,
-            pta_state="ready",
-            pta_detail="题目列表已加载。",
-            runtime_state="ready" if _effective_api_state(next_state) == "ready" else "blocked",
-            runtime_detail=f"已加载题集 {set_id}。",
-        )
-        next_state.message = f"已加载 {len(next_state.data.problem_cache[set_id])} 道题目。"
-        return next_state, commands
-
-    if action.type == "problem_set.load.failed":
-        set_id = str(payload["set_id"])
-        error = str(payload["error"])
-        next_state.errors.ui_error = payload.get("ui_error")
-        next_state.data.problem_load_state_by_set[set_id] = ProblemSetLoadState.FAILED
-        next_state.data.problem_load_error_by_set[set_id] = error
-        next_state.loading_problem_set_id = ""
-        next_state.health.pta_session_state = "unreadable"
-        next_state.health.pta_message = error
-        _sync_health_snapshot(
-            next_state,
-            pta_state="failed",
-            pta_detail=error,
-            runtime_state="blocked",
-            runtime_detail=error,
-        )
-        next_state.errors.last_user_visible_error = error
-        next_state.message = f"加载失败：{error}"
-        return next_state, commands
-
     if action.type == "selection.toggle_set":
         set_id = str(payload["set_id"])
         toggle_set_selection(next_state, set_id)
-        return next_state, commands
-
-    if action.type == "selection.toggle_problem":
-        set_id = str(payload["set_id"])
-        problem_id = str(payload["problem_id"])
-        toggle_problem_selection(next_state, set_id, problem_id)
-        return next_state, commands
-
-    if action.type == "selection.remove_pending":
-        set_id = str(payload["set_id"])
-        problem_id = str(payload["problem_id"])
-        selected = set(next_state.selected_problems_by_set.get(set_id, set()))
-        selected.discard(problem_id)
-        if selected:
-            next_state.selected_problems_by_set[set_id] = selected
-        else:
-            next_state.selected_problems_by_set.pop(set_id, None)
-        _sync_problem_set_card_selection(next_state)
-        _sync_problem_card_selection(next_state, set_id)
         return next_state, commands
 
     if action.type == "selection.clear":
@@ -356,7 +250,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         return reduce(next_state, Action(type="navigation.open_pta_login"))
 
     if action.type == "preferences.open":
-        return reduce(next_state, Action(type="navigation.open_preferences"))
+        return reduce(next_state, Action(type="navigation.open_api_config"))
 
     if action.type == "onboarding.api_key_input.changed":
         next_state.onboarding.api_key_input = str(payload.get("value", ""))
@@ -371,6 +265,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         return next_state, commands
 
     if action.type == "onboarding.save_api_config.requested":
+        api_key = str(payload.get("api_key", next_state.onboarding.api_key_input))
         next_state.health.api_state = "checking"
         _sync_health_snapshot(
             next_state,
@@ -383,23 +278,26 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         commands.append(
             SaveApiConfigCommand(
                 group="config",
-                api_key=str(payload.get("api_key", next_state.onboarding.api_key_input)),
+                api_key=api_key,
                 solver_profile=_draft_solver_profile(next_state, payload.get("solver_profile")),
                 queue_concurrency=_draft_queue_concurrency(next_state, payload.get("queue_concurrency")),
             )
         )
+        next_state.onboarding.api_key_input = ""
         return next_state, commands
 
     if action.type == "config.save_api_config.completed":
         result = payload["result"]
         next_state.preferences = result.preferences
         next_state.sync_onboarding_preferences()
-        next_state.health.api_state = "readable" if result.configured else "missing"
+        next_state.health.api_state = result.api_state or ("readable" if result.configured else "missing")
+        next_state.health.model_name = result.api_model or next_state.health.model_name
         next_state.health.api_message = result.message
         _sync_health_snapshot(
             next_state,
-            api_state="ready" if result.configured else "missing",
+            api_state=("ready" if result.api_state == "ready" else ("failed" if result.api_state == "failed" else ("ready" if result.configured else "missing"))),
             api_detail=result.message,
+            model_name=result.api_model or next_state.health.model_name,
             runtime_state="ready" if result.configured and _effective_pta_state(next_state) == "ready" else "blocked",
             runtime_detail=result.message,
         )
@@ -431,20 +329,46 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
                 solver_profile=_draft_solver_profile(next_state),
                 queue_concurrency=_draft_queue_concurrency(next_state),
             )
-        commands.append(SavePreferencesCommand(group="config", preferences=preferences))
+        commands.append(
+            SavePreferencesCommand(
+                group="config",
+                preferences=preferences,
+                silent=bool(payload.get("silent", False)),
+            )
+        )
+        return next_state, commands
+
+    if action.type == "preferences.skip_accepted.toggle_requested":
+        preferences = replace(
+            next_state.preferences,
+            skip_accepted=not bool(next_state.preferences.skip_accepted),
+        ).normalized()
+        next_state.preferences = preferences
+        next_state.sync_onboarding_preferences()
+        next_state.message = "自动跳过已通过题目：已开启。" if preferences.skip_accepted else "自动跳过已通过题目：已关闭。"
+        commands.append(SavePreferencesCommand(group="config", preferences=preferences, silent=True))
+        return next_state, commands
+
+    if action.type == "preferences.retry_profile.toggle_requested":
+        retry_profile = "retry_3" if next_state.preferences.retry_profile == "off" else "off"
+        preferences = replace(next_state.preferences, retry_profile=retry_profile).normalized()
+        next_state.preferences = preferences
+        next_state.sync_onboarding_preferences()
+        next_state.message = "自动尝试未通过题目：已开启。" if preferences.retry_profile == "retry_3" else "自动尝试未通过题目：已关闭。"
+        commands.append(SavePreferencesCommand(group="config", preferences=preferences, silent=True))
         return next_state, commands
 
     if action.type == "preferences.save.completed":
         result = payload["result"]
         next_state.preferences = result.preferences
         next_state.sync_onboarding_preferences()
-        next_state.message = result.message
-        next_state.center_view = ScreenMode.PREFERENCES
-        _open_notice(
-            next_state,
-            title="偏好设置已保存",
-            body=result.message,
-        )
+        if not bool(payload.get("silent", False)):
+            next_state.message = result.message
+            _open_notice(
+                next_state,
+                title="偏好设置已保存",
+                body=result.message,
+            )
         return next_state, commands
 
     if action.type == "auth.open_manual_login.requested":
@@ -477,7 +401,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.message = result.message
         next_state.onboarding.step = OnboardingStep.PTA_LOGIN
         next_state.onboarding.active = True
-        next_state.center_view = ScreenMode.PTA_LOGIN
         next_state.onboarding.last_auth_error_kind = result.error_kind
         next_state.onboarding.last_auth_message = result.message
         if result.success:
@@ -490,7 +413,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         commands.append(
             ConfirmManualLoginCommand(
                 group="auth",
-                resume_action=next_state.onboarding.pending_auth_action,
+                resume_action=str(payload.get("resume_action", next_state.onboarding.pending_auth_action or "")) or None,
             )
         )
         return next_state, commands
@@ -517,22 +440,11 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.onboarding.last_auth_error_kind = result.error_kind
         next_state.onboarding.last_auth_message = result.message
         if result.success:
-            next_state.onboarding.active = True
-            next_state.onboarding.step = OnboardingStep.PTA_LOGIN
-            next_state.center_view = ScreenMode.PTA_LOGIN
-            next_state.focus_region = "center"
-            _open_notice(
-                next_state,
-                title="PTA 登录已确认",
-                body=auth_success_notice_body(result.resume_action or next_state.onboarding.pending_auth_action or ""),
-                confirm_action="auth.login.success.acknowledged",
-                confirm_payload={"resume_action": result.resume_action or next_state.onboarding.pending_auth_action or ""},
-            )
-        else:
-            next_state.onboarding.active = True
-            next_state.onboarding.step = OnboardingStep.PTA_LOGIN
-            next_state.center_view = ScreenMode.PTA_LOGIN
-            _open_notice(next_state, title=_auth_notice_title(result.error_kind), body=_auth_notice_body(result.error_kind, result.message))
+            resume_action = result.resume_action or next_state.onboarding.pending_auth_action or ""
+            return reduce(next_state, Action(type="auth.login.success.acknowledged", payload={"resume_action": resume_action}))
+        next_state.onboarding.active = True
+        next_state.onboarding.step = OnboardingStep.PTA_LOGIN
+        _open_notice(next_state, title=_auth_notice_title(result.error_kind), body=_auth_notice_body(result.error_kind, result.message))
         return next_state, commands
 
     if action.type == "auth.login.success.acknowledged":
@@ -551,7 +463,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
                 RefreshProblemSetsCommand(
                     group="problem_sets",
                     return_view=ScreenMode.HOME,
-                    return_set_id=next_state.current_problem_set_id,
                 )
             )
         return next_state, commands
@@ -580,6 +491,7 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         next_state.queue.auto_start_when_prepared = False
         next_state.errors.last_user_visible_error = str(payload["reason"])
         next_state.message = str(payload["reason"])
+        _open_notice(next_state, title="队列准备失败", body=str(payload["reason"]))
         return next_state, commands
 
     if action.type == "run.prepared":
@@ -587,8 +499,6 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         queue_snapshot = payload.get("queue_snapshot")
         next_state.queue.pause_requested = False
         clear_attempt_buffers(next_state)
-        for set_id, problems in dict(payload.get("missing_cache", {})).items():
-            next_state.data.problem_cache[set_id] = list(problems)
         next_state.queue_state = QueueLifecycle.READY
         apply_queue_view(next_state, task=task, queue_snapshot=queue_snapshot, message=str(payload["message"]))
         if next_state.queue.auto_start_when_prepared:
@@ -647,44 +557,31 @@ def reduce(state: AppState, action: Action) -> tuple[AppState, list[object]]:
         commands.append(SubmitCurrentAttemptCommand(group="queue"))
         return next_state, commands
 
-    if action.type == "attempts.open":
-        item_index = int(payload["item_index"])
-        refresh_target = prepare_attempt_refresh(next_state, item_index=item_index)
-        if refresh_target is None:
-            return next_state, commands
-        task_id, item_id = refresh_target
-        commands.append(PrepareAttemptsViewCommand(group="queue", task_id=task_id, item_id=item_id))
-        return next_state, commands
-
-    if action.type == "attempts.loaded":
-        apply_attempts_loaded(
-            next_state,
-            attempts=list(payload["attempts"]),
-            attempt_list_snapshot=payload.get("attempt_list_snapshot"),
-            message=str(payload.get("message", next_state.message)),
-        )
-        return next_state, commands
-
-    if action.type == "attempts.detail_mode.set":
-        next_state.ui.attempt_detail_mode = str(payload["mode"])
-        return next_state, commands
-
     if action.type == "modal.confirm":
+        was_api_config_modal = next_state.modal_state == ModalState.API_CONFIG_MODAL
         follow_up, follow_up_payload = modal_follow_up(next_state, kind="confirm")
         _close_modal(next_state)
+        if was_api_config_modal:
+            next_state.onboarding.api_key_input = ""
         if follow_up:
             return reduce(next_state, Action(type=follow_up, payload=follow_up_payload))
         return next_state, commands
 
     if action.type == "modal.cancel":
+        was_api_config_modal = next_state.modal_state == ModalState.API_CONFIG_MODAL
         follow_up, follow_up_payload = modal_follow_up(next_state, kind="cancel")
         _close_modal(next_state)
+        if was_api_config_modal:
+            next_state.onboarding.api_key_input = ""
         if follow_up:
             return reduce(next_state, Action(type=follow_up, payload=follow_up_payload))
         return next_state, commands
 
     if action.type == "modal.close":
+        was_api_config_modal = next_state.modal_state == ModalState.API_CONFIG_MODAL
         _close_modal(next_state)
+        if was_api_config_modal:
+            next_state.onboarding.api_key_input = ""
         return next_state, commands
 
     return next_state, commands

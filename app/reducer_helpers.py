@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from app_models import TaskRun
 from domain.enums import ModalState, ScreenMode
 from domain.presentation import (
     ApiHealth,
-    AttemptListSnapshot,
     BrowserHealth,
     HealthSnapshot,
     PtaHealth,
@@ -16,6 +16,13 @@ from domain.presentation import (
 )
 
 from .state import AppState, HealthState
+
+
+def safe_return_view(view: object) -> str:
+    candidate = str(view or ScreenMode.HOME)
+    if candidate == ScreenMode.ONBOARDING:
+        return ScreenMode.HOME
+    return candidate
 
 
 def open_page(state: AppState, page: str, *, index: int = 0) -> None:
@@ -32,7 +39,6 @@ def restore_navigation_or_home(state: AppState) -> None:
         state.restore_navigation(entry)
     else:
         state.center_view = ScreenMode.HOME
-        state.current_problem_set_id = ""
     state.focus_region = "center"
 
 
@@ -89,91 +95,78 @@ def close_modal(state: AppState) -> None:
 def modal_follow_up(state: AppState, *, kind: str) -> tuple[str, dict[str, Any]]:
     follow_up = str(state.ui.modal_payload.get(f"{kind}_action", "") or "").strip()
     raw_payload = state.ui.modal_payload.get(f"{kind}_payload", {}) or {}
-    follow_up_payload = {key: value for key, value in dict(raw_payload).items() if key != "resume_action"}
+    follow_up_payload: dict[str, Any] = dict(raw_payload) if isinstance(raw_payload, dict) else {}
     return follow_up, follow_up_payload
 
 
-def open_api_config_exit_confirm(state: AppState) -> None:
+def open_api_config_modal(state: AppState) -> None:
+    state.sync_onboarding_preferences()
+    state.ui.notice_content = ""
+    state.ui.modal_payload = {
+        "title": "API 设置",
+        "body": "只编辑 API Key。\n\n请填写 DeepSeek API Key。在输入框中粘贴后按 Enter 保存；按 Esc 取消。",
+    }
+    state.modal_state = ModalState.API_CONFIG_MODAL
+    state.focus_region = "modal"
+
+
+def open_pta_login_modal(state: AppState) -> None:
+    login_state = pta_login_state(state)
+    if login_state == "logging_in":
+        open_confirm(
+            state,
+            title="确认 PTA 登录",
+            body="登录浏览器已打开。登录完成后不要手动关闭浏览器；先回到程序按 Enter 检查登录状态。",
+            confirm_action="auth.confirm_manual_login.requested",
+            modal_state=ModalState.PTA_LOGIN_MODAL,
+            confirm_payload={"resume_action": state.onboarding.pending_auth_action or "refresh_problem_sets"},
+        )
+        return
+
+    action_label = "重新打开登录浏览器" if login_state == "ready" else "打开登录浏览器"
+    detail = state.health.pta_message or pta_label(login_state)
     open_confirm(
         state,
-        title="离开 API 配置？",
-        body="当前有未保存的 API 配置草稿。\n\nEnter 返回首页，Esc 继续编辑。",
-        confirm_action="navigation.back.confirmed",
-        modal_state=ModalState.API_CONFIG_MODAL,
+        title="PTA 登录",
+        body=f"{detail}\n\n按 Enter {action_label}；浏览器打开后，登录完成不要手动关闭浏览器，先回到这里再次按 Enter 检查登录。",
+        confirm_action="auth.open_manual_login.requested",
+        modal_state=ModalState.PTA_LOGIN_MODAL,
+        confirm_payload={"resume_action": state.onboarding.pending_auth_action or "refresh_problem_sets"},
     )
 
 
-def open_pta_login_exit_confirm(state: AppState) -> None:
-    open_confirm(
-        state,
-        title="离开 PTA 登录？",
-        body="当前登录浏览器可能仍在运行。\n\nEnter 返回首页，Esc 继续停留在登录页。",
-        confirm_action="navigation.back.confirmed",
-        modal_state=ModalState.PTA_LOGIN_CONFIRM_MODAL,
-    )
+def pta_login_state(state: AppState) -> str:
+    raw_state = ""
+    snapshot = state.ui.health_snapshot
+    if isinstance(snapshot, HealthSnapshot):
+        raw_state = str(snapshot.pta.state or "").strip()
+    if not raw_state:
+        raw_state = snapshot_pta_state(state.health.pta_session_state)
+    return {
+        "readable": "ready",
+        "ready": "ready",
+        "logging_in": "logging_in",
+        "checking": "checking",
+        "empty": "missing",
+        "expired": "missing",
+        "unreadable": "failed",
+        "failed": "failed",
+        "missing": "missing",
+    }.get(raw_state, raw_state or "missing")
 
 
 def clear_attempt_buffers(state: AppState, *, clear_preview: bool = True) -> None:
     state.data.attempts_for_current_item = []
-    state.data.attempt_list_snapshot = None
     if clear_preview:
         state.data.current_attempt_preview = ""
         state.data.current_attempt_preview_item_id = ""
         state.data.current_attempt_preview_attempt_id = ""
 
 
-def apply_attempts_loaded(
-    state: AppState,
-    *,
-    attempts: list[object],
-    attempt_list_snapshot: object | None,
-    message: str | None = None,
-) -> None:
-    state.data.attempts_for_current_item = list(attempts)
-    state.data.attempt_list_snapshot = attempt_list_snapshot
-    if state.center_view == ScreenMode.ATTEMPTS:
-        state.center_view = ScreenMode.QUEUE
-        state.focus_region = "center"
-    if message is not None:
-        state.message = message
-
-
-def prepare_attempt_refresh(state: AppState, *, item_index: int) -> tuple[str, str] | None:
-    task = state.queue.current_task
-    queue_snapshot = state.queue.snapshot
-    if task is None and queue_snapshot is None:
-        state.message = "当前没有可查看的队列。"
-        return None
-
-    item_id = queue_snapshot_item_id(queue_snapshot, item_index) if queue_snapshot is not None else ""
-    task_id = str(getattr(queue_snapshot, "task_id", "") or "") if queue_snapshot is not None else ""
-    if not item_id:
-        if task is None or not (0 <= item_index < len(task.items)):
-            state.message = "当前没有选中的队列项。"
-            return None
-        item_id = task.items[item_index].item_id
-        task_id = task.task_id
-
-    if task is not None and 0 <= item_index < len(task.items):
-        task.current_index = item_index
-        task_id = task.task_id
-
-    if state.center_view == ScreenMode.ATTEMPTS:
-        state.center_view = ScreenMode.QUEUE
-        state.focus_region = "center"
-    elif state.center_view != ScreenMode.QUEUE:
-        open_page(state, ScreenMode.QUEUE, index=state.center_index(ScreenMode.QUEUE))
-    else:
-        state.focus_region = "center"
-
-    clear_attempt_buffers(state)
-    return task_id, item_id
-
-
 def apply_queue_view(
     state: AppState,
     *,
-    task: object,
+    task: TaskRun,
     queue_snapshot: object | None,
     message: str,
 ) -> None:
@@ -189,34 +182,14 @@ def apply_queue_view(
 def toggle_set_selection(state: AppState, set_id: str) -> None:
     if set_id in state.selected_sets:
         state.selected_sets.discard(set_id)
-        state.selected_problems_by_set.pop(set_id, None)
     else:
         state.selected_sets.add(set_id)
-        state.selected_problems_by_set.pop(set_id, None)
     sync_problem_set_card_selection(state)
-    sync_problem_card_selection(state, set_id)
-
-
-def toggle_problem_selection(state: AppState, set_id: str, problem_id: str) -> None:
-    selected = set(state.selected_problems_by_set.get(set_id, set()))
-    if problem_id in selected:
-        selected.discard(problem_id)
-    else:
-        selected.add(problem_id)
-    if selected:
-        state.selected_problems_by_set[set_id] = selected
-    else:
-        state.selected_problems_by_set.pop(set_id, None)
-    sync_problem_set_card_selection(state)
-    sync_problem_card_selection(state, set_id)
 
 
 def clear_selection(state: AppState) -> None:
     state.selected_sets.clear()
-    state.selected_problems_by_set.clear()
     sync_problem_set_card_selection(state)
-    for set_id in list(state.data.problem_cards_by_set):
-        sync_problem_card_selection(state, set_id)
 
 
 def draft_solver_profile(state: AppState, raw_value: object | None = None) -> str:
@@ -437,33 +410,9 @@ def sync_problem_set_card_selection(state: AppState) -> None:
     if not isinstance(cards, list):
         return
     selected_set_ids = set(state.selected_sets)
-    selected_set_ids.update(set_id for set_id, problems in state.selected_problems_by_set.items() if problems)
     for card in cards:
         if hasattr(card, "selected"):
             card.selected = getattr(card, "problem_set_id", "") in selected_set_ids
-
-
-def sync_problem_card_selection(state: AppState, set_id: str) -> None:
-    cards = state.data.problem_cards_by_set.get(set_id)
-    if not isinstance(cards, list):
-        return
-    selected_problem_ids = set(state.selected_problems_by_set.get(set_id, set()))
-    if set_id in state.selected_sets:
-        selected_problem_ids = {getattr(card, "problem_id", "") for card in cards}
-    for card in cards:
-        if hasattr(card, "selected"):
-            card.selected = getattr(card, "problem_id", "") in selected_problem_ids
-
-
-def problem_set_card_ids(cards: object | None) -> list[str]:
-    if not isinstance(cards, list):
-        return []
-    ids: list[str] = []
-    for card in cards:
-        card_id = str(getattr(card, "problem_set_id", "") or "").strip()
-        if card_id:
-            ids.append(card_id)
-    return ids
 
 
 def queue_snapshot_current_index(snapshot: object | None) -> int | None:
@@ -480,14 +429,6 @@ def queue_snapshot_current_index(snapshot: object | None) -> int | None:
     return 0
 
 
-def queue_snapshot_item_id(snapshot: object | None, item_index: int) -> str:
-    if not isinstance(snapshot, QueueSnapshot):
-        return ""
-    if not (0 <= item_index < len(snapshot.items)):
-        return ""
-    return str(getattr(snapshot.items[item_index], "item_id", "") or "")
-
-
 def sync_queue_task_index(task, snapshot: object | None) -> int:
     fallback_index = max(0, int(getattr(task, "current_index", 0)))
     resolved_index = queue_snapshot_current_index(snapshot)
@@ -499,12 +440,3 @@ def sync_queue_task_index(task, snapshot: object | None) -> int:
         return 0
     task.current_index = min(max(resolved_index, 0), item_count - 1)
     return task.current_index
-
-
-def attempt_snapshot_selected_index(snapshot: object | None) -> int | None:
-    if not isinstance(snapshot, AttemptListSnapshot) or not snapshot.attempts:
-        return None
-    for index, attempt in enumerate(snapshot.attempts):
-        if bool(getattr(attempt, "selected", False)):
-            return index
-    return len(snapshot.attempts) - 1

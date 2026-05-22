@@ -20,13 +20,6 @@ class BootstrapCheckCommand(Command):
 @dataclass(slots=True)
 class RefreshProblemSetsCommand(Command):
     return_view: str
-    return_set_id: str = ""
-
-
-@dataclass(slots=True)
-class LoadProblemSetCommand(Command):
-    set_id: str
-    open_after: bool
 
 
 @dataclass(slots=True)
@@ -49,6 +42,7 @@ class SaveApiConfigCommand(Command):
 @dataclass(slots=True)
 class SavePreferencesCommand(Command):
     preferences: UserPreferences
+    silent: bool = False
 
 
 @dataclass(slots=True)
@@ -59,12 +53,6 @@ class PrepareRunCommand(Command):
 @dataclass(slots=True)
 class StartQueueRunCommand(Command):
     concurrency: int = 1
-
-
-@dataclass(slots=True)
-class PrepareAttemptsViewCommand(Command):
-    task_id: str
-    item_id: str
 
 
 @dataclass(slots=True)
