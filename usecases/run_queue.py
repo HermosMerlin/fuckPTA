@@ -8,14 +8,13 @@ from typing import Callable
 
 from app_models import AttemptRecord, ProblemSetSummary, ProblemSummary, TaskItem, TaskRun, UserPreferences
 from domain.models import SelectionSnapshot
-from domain.presentation import AttemptListSnapshot, QueueSnapshot, build_attempt_list_snapshot, build_queue_snapshot
+from domain.presentation import QueueSnapshot, build_queue_snapshot
 from infra.pta_service import PtaService
 from workflow import WorkflowEngine, WorkflowEvent
 
 
 @dataclass(slots=True)
 class PreparedRun:
-    missing_cache: dict[str, list[ProblemSummary]]
     task: TaskRun
     set_count: int
     problem_count: int
@@ -37,24 +36,17 @@ class QueueUseCase:
         snapshot: SelectionSnapshot,
         *,
         problem_sets: list[ProblemSetSummary],
-        problem_cache: dict[str, list[ProblemSummary]],
         preferences: UserPreferences,
     ) -> PreparedRun:
         cache: dict[str, list[ProblemSummary]] = {}
-        fetched: dict[str, list[ProblemSummary]] = {}
         for set_id in snapshot.set_ids:
             rows = self.pta_service.fetch_problems(set_id)
             problems = [self.workflow.problem_from_row(row, problem_set_id=set_id) for row in rows]
             cache[set_id] = problems
-            fetched[set_id] = problems
 
         ordered: list[ProblemSummary] = []
         for set_id in snapshot.set_ids:
-            if set_id in snapshot.subset_problem_ids:
-                selected_ids = set(snapshot.subset_problem_ids[set_id])
-                ordered.extend([problem for problem in cache.get(set_id, []) if problem.problem_id in selected_ids])
-            else:
-                ordered.extend(cache.get(set_id, []))
+            ordered.extend(cache.get(set_id, []))
 
         if not ordered:
             raise RuntimeError("当前没有选中的题目，无法准备队列。")
@@ -74,7 +66,6 @@ class QueueUseCase:
             )
 
         return PreparedRun(
-            missing_cache=fetched,
             task=task,
             set_count=len(snapshot.set_ids),
             problem_count=len(ordered),
@@ -217,8 +208,3 @@ class QueueUseCase:
         last_message: str = "",
     ) -> QueueSnapshot:
         return build_queue_snapshot(task, lifecycle=lifecycle, last_message=last_message)
-
-    def get_current_attempts(self, task: TaskRun) -> AttemptListSnapshot:
-        item = task.current_item()
-        attempts = self.workflow.load_attempts_for_item(task, item)
-        return build_attempt_list_snapshot(task, item, attempts)

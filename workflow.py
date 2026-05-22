@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from difflib import unified_diff
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any, Protocol
 
 from app_models import (
     AttemptRecord,
@@ -17,7 +18,6 @@ from app_models import (
 )
 from domain.ai_models import SolverRequest
 from infra.solver_service import SolverService
-from local_store import LocalStore
 from pta_models import ProblemRow, ProblemSetCandidate
 from pta_parsing import SubmissionResultNormalizer
 
@@ -39,6 +39,18 @@ class WorkflowEvent:
     queue_finished: bool = False
 
 
+class WorkflowStore(Protocol):
+    def save_task(self, task: TaskRun) -> TaskRun: ...
+
+    def save_attempt(self, attempt: AttemptRecord) -> AttemptRecord: ...
+
+    def load_attempts(self, task_id: str, item_id: str | None = None) -> list[AttemptRecord]: ...
+
+    def load_attempt(self, task_id: str, attempt_id: str) -> AttemptRecord | None: ...
+
+    def log(self, level: str, message: str) -> None: ...
+
+
 def classify_submission_result(text: str) -> SubmissionResult:
     verdict = SubmissionResultNormalizer().normalize(text)
     return SubmissionResult(
@@ -52,11 +64,11 @@ def classify_submission_result(text: str) -> SubmissionResult:
 class WorkflowEngine:
     def __init__(
         self,
-        store: LocalStore,
+        store: WorkflowStore,
         solver: Any | None = None,
         solver_service: SolverService | None = None,
     ) -> None:
-        self.store = store
+        self.store: WorkflowStore = store
         self.solver = solver
         self.solver_service = solver_service
 

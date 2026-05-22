@@ -13,6 +13,8 @@ class ConfigurationResult:
     configured: bool
     message: str
     preferences: UserPreferences
+    api_state: str = ""
+    api_model: str = ""
 
 
 class ConfigurationUseCase:
@@ -44,11 +46,15 @@ class ConfigurationUseCase:
                 configured=True,
                 message="API 配置已保存。",
                 preferences=preferences,
+                api_state="ready",
+                api_model=runtime.model,
             )
         return ConfigurationResult(
             configured=False,
             message="仍然缺少 API Key。",
             preferences=preferences,
+            api_state="missing",
+            api_model=runtime.model,
         )
 
     def save_preferences(self, preferences: UserPreferences) -> ConfigurationResult:
@@ -57,4 +63,6 @@ class ConfigurationUseCase:
             configured=self.config_service.get_runtime_config().api_key_configured,
             message="偏好设置已保存。",
             preferences=saved,
+            api_state="ready" if self.config_service.get_runtime_config().api_key_configured else "missing",
+            api_model=self.config_service.get_runtime_config().model,
         )
