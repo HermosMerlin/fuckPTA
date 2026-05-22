@@ -10,6 +10,7 @@ from tui.view_models import read_value, select_health_snapshot, select_problem_s
 
 _EXACT_TEXT = {
     "accepted": "通过",
+    "active": "进行中",
     "wrong_answer": "答案错误",
     "compile_error": "编译错误",
     "runtime_error": "运行错误",
@@ -45,7 +46,11 @@ _EXACT_TEXT = {
     "logging_in": "登录中",
     "booting": "启动中",
     "blocked": "已阻塞",
+    "due": "截止中",
+    "Due": "截止中",
     "Accepted": "通过",
+    "Active": "进行中",
+    "Completed": "已完成",
     "Wrong Answer": "答案错误",
     "Compile Error": "编译错误",
     "Runtime Error": "运行错误",
@@ -119,6 +124,55 @@ _INLINE_TEXT = {
     "Generated": "已生成",
 }
 
+STATUS_SPINNER_FRAMES = ("|", "/", "-", "\\")
+
+ANIMATED_STATUS_STATES = frozenset(
+    {
+        "running",
+        "checking",
+        "generating",
+        "loading_problem",
+        "filling_editor",
+        "waiting_result",
+        "submitting",
+        "retrying",
+        "preparing",
+        "pause_requested",
+        "logging_in",
+    }
+)
+
+
+def status_animation_frame(state) -> str:
+    try:
+        index = int(getattr(state, "status_animation_index", 0) or 0)
+    except (TypeError, ValueError):
+        index = 0
+    return STATUS_SPINNER_FRAMES[index % len(STATUS_SPINNER_FRAMES)]
+
+
+def normalize_status_key(value: object) -> str:
+    return str(value or "").strip().lower().replace(" ", "_")
+
+
+def status_is_animated(value: object) -> bool:
+    return normalize_status_key(value) in ANIMATED_STATUS_STATES
+
+
+def animated_status_label(state, label: object, status: object) -> str:
+    text = str(label or "").strip()
+    if not text:
+        return ""
+    if status_is_animated(status):
+        return f"{status_animation_frame(state)} {text}"
+    return text
+
+
+def is_queue_preparation_loading_screen(state) -> bool:
+    queue = getattr(state, "queue", None)
+    lifecycle = str(read_value(queue, "lifecycle", default="") or "").strip()
+    return lifecycle == "preparing"
+
 
 def localize_text(value: object) -> str:
     text = str(value or "").strip()
@@ -179,7 +233,7 @@ def is_startup_loading_screen(state) -> bool:
     center_view = str(getattr(state, "center_view", ""))
     if center_view == ScreenMode.ONBOARDING:
         return False
-    if center_view not in {ScreenMode.HOME, ScreenMode.SETS, ScreenMode.PROBLEMS, ""}:
+    if center_view not in {ScreenMode.HOME, ""}:
         return False
     if str(read_value(getattr(state, "errors", None), "refresh_error", default="") or "").strip():
         return False
@@ -202,24 +256,43 @@ def is_startup_loading_screen(state) -> bool:
 
 
 def startup_progress_lines(state) -> list[str]:
+    if is_queue_preparation_loading_screen(state):
+        return queue_preparation_progress_lines(state)
+
     api_state = _health_state(state, "api", "api_state", default="checking")
     pta_state = _health_state(state, "pta", "pta_session_state", default="checking")
-    lines = ["正在启动，请稍候…"]
+    frame = status_animation_frame(state)
+    lines = [f"{frame} 正在启动，请稍候…"]
     if api_state == "checking":
-        lines.append("正在检查 API 配置")
+        lines.append(f"{frame} 正在检查 API 配置")
     else:
         lines.append(f"API：{localize_text(api_state)}")
     if pta_state == "checking":
-        lines.append("正在检查 PTA 会话")
+        lines.append(f"{frame} 正在检查 PTA 会话")
     elif pta_state == "logging_in":
-        lines.append("正在等待 PTA 登录完成")
+        lines.append(f"{frame} 正在等待 PTA 登录完成")
     else:
         lines.append(f"PTA：{localize_text(pta_state)}")
     if _waiting_for_problem_sets(state, pta_state):
-        lines.append("正在加载题集")
+        lines.append(f"{frame} 正在加载题集")
     else:
         lines.append("题集：等待检查完成")
     return lines
+
+
+def queue_preparation_progress_lines(state) -> list[str]:
+    frame = status_animation_frame(state)
+    selected_sets = len(getattr(state, "selected_sets", set()) or [])
+    selection_parts = []
+    if selected_sets:
+        selection_parts.append(f"{selected_sets} 个题单")
+    selection_text = " / ".join(selection_parts) or "已选择内容"
+    return [
+        f"{frame} 正在准备执行队列…",
+        f"{frame} 正在获取题目与缓存",
+        f"选择：{selection_text}",
+        "完成后将进入执行工作台",
+    ]
 
 
 def startup_detail_text(state) -> str:

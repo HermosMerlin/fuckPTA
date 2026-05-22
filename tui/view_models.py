@@ -6,22 +6,26 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+class StyledPrompt(str):
+    """String-compatible prompt with a richer Textual visual."""
+
+    visual: object
+
+    def __new__(cls, plain: str, visual: object) -> "StyledPrompt":
+        prompt = str.__new__(cls, plain)
+        prompt.visual = visual
+        return prompt
+
+    def visualize(self) -> object:
+        return self.visual
+
+
 @dataclass(slots=True)
 class ListRow:
     prompt: str
     payload: object | None = None
     disabled: bool = False
     row_id: str = ""
-
-
-@dataclass(slots=True)
-class PendingProblemViewModel:
-    set_id: str
-    set_title: str
-    problem_id: str = ""
-    problem_label: str = ""
-    problem_title: str = ""
-    unresolved: bool = False
 
 
 @dataclass(slots=True)
@@ -112,20 +116,8 @@ def select_problem_set_cards(state) -> list[object] | None:
     return cards if isinstance(cards, list) else None
 
 
-def select_problem_cards(state, set_id: str) -> list[object] | None:
-    cards_by_set = getattr(getattr(state, "data", None), "problem_cards_by_set", None)
-    if not isinstance(cards_by_set, dict) or not set_id:
-        return None
-    cards = cards_by_set.get(set_id)
-    return cards if isinstance(cards, list) else None
-
-
 def select_queue_snapshot(state) -> object | None:
     return getattr(getattr(state, "queue", None), "snapshot", None)
-
-
-def select_attempt_list_snapshot(state) -> object | None:
-    return getattr(getattr(state, "data", None), "attempt_list_snapshot", None)
 
 
 def select_queue_current_index(state) -> int | None:
@@ -158,49 +150,6 @@ def select_queue_lifecycle(state) -> str:
     if task is None:
         return ""
     return str(getattr(task, "status", "") or "")
-
-
-def select_queue_group_current_index(state) -> int | None:
-    task = getattr(getattr(state, "queue", None), "current_task", None)
-    if task is None:
-        return None
-    items = list(getattr(task, "items", []) or [])
-    if not items:
-        return None
-
-    current_item_index = select_queue_current_index(state)
-    if current_item_index is None:
-        current_item_index = 0
-    current_item_index = min(max(current_item_index, 0), len(items) - 1)
-
-    ordered_set_ids: list[str] = []
-    current_set_id = "__ungrouped__"
-    for index, item in enumerate(items):
-        problem = read_value(item, "problem", default=None)
-        set_id = str(read_value(problem, "problem_set_id", default="") or "").strip() or "__ungrouped__"
-        if set_id not in ordered_set_ids:
-            ordered_set_ids.append(set_id)
-        if index == current_item_index:
-            current_set_id = set_id
-
-    if current_set_id not in ordered_set_ids:
-        return 0 if ordered_set_ids else None
-    return ordered_set_ids.index(current_set_id)
-
-
-def select_attempt_current_index(state) -> int | None:
-    snapshot = select_attempt_list_snapshot(state)
-    if snapshot is not None:
-        attempts = read_items(snapshot, "attempts")
-        for index, attempt in enumerate(attempts):
-            if bool(read_value(attempt, "selected", default=False)):
-                return index
-        return len(attempts) - 1 if attempts else None
-
-    attempts = getattr(getattr(state, "data", None), "attempts_for_current_item", None)
-    if isinstance(attempts, list) and attempts:
-        return len(attempts) - 1
-    return None
 
 
 def select_ui_error(state) -> object | None:
