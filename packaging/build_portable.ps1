@@ -58,5 +58,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "绿色版可执行文件的基础自检失败。"
 }
 
+& $exePath config
+if ($LASTEXITCODE -ne 0) {
+    throw "绿色版可执行文件的配置自检失败。"
+}
+
+$portableLocalState = Join-Path $portableDir ".local"
+if (Test-Path $portableLocalState) {
+    Remove-Item -LiteralPath $portableLocalState -Recurse -Force
+}
+
 Compress-Archive -LiteralPath $portableDir -DestinationPath $zipPath -Force
 Write-Host "[OK] 绿色版压缩包已生成：$zipPath"

@@ -8,7 +8,6 @@ from PyInstaller.utils.hooks import collect_all
 project_root = Path.cwd()
 
 datas = [
-    (str(project_root / ".env.example"), "."),
     (str(project_root / "packaging" / "PORTABLE_README.txt"), "."),
 ]
 binaries = []
@@ -17,7 +16,6 @@ hiddenimports = []
 for package_name in (
     "playwright",
     "openai",
-    "dotenv",
     "textual",
     "rich",
     "markdown_it",
@@ -48,7 +46,7 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=[],
+    hookspath=[str(project_root / "packaging" / "hooks")],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
