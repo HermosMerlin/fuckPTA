@@ -117,7 +117,7 @@ class UserPreferences:
         return UserPreferences(
             submission_policy=submission_policy,
             retry_profile=retry_profile,
-            skip_accepted=True,
+            skip_accepted=bool(self.skip_accepted),
             solver_mode=solver_mode,
             solver_profile=solver_profile,
             queue_concurrency=max(1, int(self.queue_concurrency or 1)),

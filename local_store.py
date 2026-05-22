@@ -1,4 +1,4 @@
-"""Persistence helpers for task runs, attempts, cache, and logs."""
+"""Local runtime helpers for in-memory runs, cache cleanup, and logs."""
 
 from __future__ import annotations
 

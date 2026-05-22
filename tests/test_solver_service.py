@@ -36,10 +36,8 @@ class SolverPromptTests(unittest.TestCase):
 
 
 class PTASampleParsingTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.parser = PTAPageParser()
-
     def test_problem_set_snapshot_parses_candidates(self) -> None:
+        parser = PTAPageParser()
         snapshot = ProblemSetPageSnapshot(
             target_url="https://pintia.cn/problem-sets/active",
             final_url="https://pintia.cn/problem-sets/active",
@@ -47,12 +45,43 @@ class PTASampleParsingTests(unittest.TestCase):
             html=read_fixture("problem_set_page.html"),
             body_text=read_fixture("problem_set_page.txt"),
         )
-        candidates = self.parser.parse_problem_set_candidates(snapshot)
+        candidates = parser.parse_problem_set_candidates(snapshot)
         self.assertEqual([item.id for item in candidates], ["pset-1001", "pset-2002"])
         self.assertEqual(candidates[0].problem_count, 8)
+        self.assertEqual(candidates[0].course_name, "数据结构课程")
+        self.assertEqual(candidates[0].teacher_name, "李老师")
+        self.assertEqual(candidates[1].course_name, "Algorithm Lab")
         self.assertEqual(candidates[1].teacher_name, "Prof. Wang")
 
+    def test_problem_set_metadata_strips_ui_noise(self) -> None:
+        parser = PTAPageParser()
+
+        metadata = parser._derive_problem_set_metadata(  # noqa: SLF001
+            "数据结构作业一",
+            "[Pasted ~4 lines] Toggle Sidebar 数据结构作业一 / 算法课 / 李老师",
+            "https://pintia.cn/problem-sets/active",
+        )
+
+        course_name = str(metadata["course_name"] or "")
+        teacher_name = str(metadata["teacher_name"] or "")
+
+        self.assertEqual(course_name, "算法课")
+        self.assertEqual(teacher_name, "李老师")
+        self.assertNotIn("Toggle Sidebar", course_name)
+
+    def test_problem_set_metadata_does_not_borrow_next_row_deadline(self) -> None:
+        parser = PTAPageParser()
+
+        metadata = parser._derive_problem_set_metadata(  # noqa: SLF001
+            "2026.05：实战二 递归及应用 － 1、基本项目 关闭时间:23:59 已开放 成都大学 Tower",
+            "2026.05：实战二 递归及应用 － 1、基本项目\n关闭时间:\n23:59\n已开放\n成都大学\nTower\n2025秋《C语言基础》：综合复习题集\n关闭时间:\n2026-12-31 23:59",
+            "https://pintia.cn/problem-sets/active",
+        )
+
+        self.assertEqual(metadata["deadline"], "")
+
     def test_problem_table_snapshot_parses_rows(self) -> None:
+        parser = PTAPageParser()
         snapshot = ProblemTableSnapshot(
             target_url="https://pintia.cn/problem-sets/pset-1001",
             final_url="https://pintia.cn/problem-sets/pset-1001",
@@ -60,13 +89,14 @@ class PTASampleParsingTests(unittest.TestCase):
             html=read_fixture("problem_table_page.html"),
             body_text=read_fixture("problem_table_page.txt"),
         )
-        rows = self.parser.parse_problem_rows(snapshot)
+        rows = parser.parse_problem_rows(snapshot)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0].label, "L1-001")
         self.assertTrue(rows[0].accepted)
         self.assertEqual(rows[1].status_text, "2 | L1-002 | Maximum Subsequence | Wrong Answer")
 
     def test_submission_result_snapshot_normalizes_verdict(self) -> None:
+        parser = PTAPageParser()
         snapshot = SubmissionResultSnapshot(
             target_url="https://pintia.cn/problems/1001",
             final_url="https://pintia.cn/problems/1001",
@@ -74,7 +104,7 @@ class PTASampleParsingTests(unittest.TestCase):
             html=read_fixture("submission_result_page.html"),
             body_text=read_fixture("submission_result_page.txt"),
         )
-        snapshot.result_regions = self.parser.extract_submission_result_regions(snapshot)
+        snapshot.result_regions = parser.extract_submission_result_regions(snapshot)
         verdict = SubmissionResultNormalizer().normalize(snapshot)
         self.assertEqual(verdict.kind, "wrong_answer")
         self.assertIn("Wrong Answer", verdict.raw_text)

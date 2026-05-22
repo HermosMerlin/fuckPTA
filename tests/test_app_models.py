@@ -33,9 +33,10 @@ class UserPreferencesTests(unittest.TestCase):
         self.assertEqual(aggressive.retry_profile, "retry_10")
         self.assertEqual(aggressive.max_retries, 10)
 
-    def test_skip_accepted_is_forced_true(self) -> None:
+    def test_skip_accepted_false_can_persist(self) -> None:
         preferences = UserPreferences.from_dict({"retry_profile": "retry_3", "skip_accepted": False})
-        self.assertTrue(preferences.skip_accepted)
+        self.assertFalse(preferences.skip_accepted)
+        self.assertFalse(preferences.normalized().skip_accepted)
 
     def test_solver_profile_and_queue_concurrency_are_normalized(self) -> None:
         preferences = UserPreferences.from_dict({"solver_profile": "invalid", "queue_concurrency": 0})
