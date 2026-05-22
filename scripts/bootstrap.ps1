@@ -232,7 +232,7 @@ function Test-Requirements {
 import importlib
 import json
 
-modules = ["dotenv", "openai", "playwright", "textual"]
+modules = ["openai", "playwright", "textual"]
 missing = []
 for name in modules:
     try:
@@ -256,7 +256,7 @@ function Get-MissingModules {
 import importlib
 import json
 
-modules = ["dotenv", "openai", "playwright", "textual"]
+modules = ["openai", "playwright", "textual"]
 missing = []
 for name in modules:
     try:

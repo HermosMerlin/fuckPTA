@@ -8,8 +8,6 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from dotenv import dotenv_values
-
 import secure_storage
 
 
@@ -32,14 +30,9 @@ ATTEMPTS_DIR = DATA_DIR / "attempts"
 CACHE_DIR = DATA_DIR / "cache"
 LOGS_DIR = DATA_DIR / "logs"
 
-LEGACY_ENV_PATH = REPO_ROOT / ".env"
-LEGACY_USER_DATA_DIR = REPO_ROOT / "user_data"
-LEGACY_STATE_PATH = LEGACY_USER_DATA_DIR / "state.json"
-
 USER_DATA_DIR = str(DATA_DIR)
 
 _SECRET_KEYS = {"OPENAI_API_KEY"}
-_LEGACY_PTA_SECRET_KEYS = {"PTA_USERNAME", "PTA_PASSWORD"}
 _DEFAULT_SETTINGS: dict[str, Any] = {
     "OPENAI_BASE_URL": "https://api.deepseek.com",
     "OPENAI_MODEL": "deepseek-v4-flash",
@@ -131,51 +124,6 @@ def _save_secrets(secrets: dict[str, str]) -> None:
     _ensure_data_dir()
     filtered = {str(k): str(v) for k, v in secrets.items() if v}
     secure_storage.save_encrypted_json(SECRETS_PATH, filtered)
-
-
-def _cleanup_legacy_artifacts() -> None:
-    if LEGACY_ENV_PATH.exists():
-        LEGACY_ENV_PATH.unlink()
-
-    if LEGACY_STATE_PATH.exists():
-        LEGACY_STATE_PATH.unlink()
-
-    if LEGACY_USER_DATA_DIR.exists() and not any(LEGACY_USER_DATA_DIR.iterdir()):
-        LEGACY_USER_DATA_DIR.rmdir()
-
-
-def _migrate_legacy_repo_data() -> None:
-    needs_cleanup = False
-
-    if LEGACY_ENV_PATH.exists():
-        legacy_values = {
-            key: value.strip()
-            for key, value in dotenv_values(LEGACY_ENV_PATH).items()
-            if isinstance(value, str) and value.strip()
-        }
-        if legacy_values:
-            secrets = _load_secrets()
-            settings = _load_settings()
-
-            for key in _SECRET_KEYS:
-                value = legacy_values.get(key, "")
-                if value and value != "sk-your-deepseek-key-here":
-                    secrets[key] = value
-
-            for key in _DEFAULT_SETTINGS:
-                value = legacy_values.get(key)
-                if value:
-                    settings[key] = _coerce_bool(value) if key == "BROWSER_HEADLESS" else value
-
-            _save_secrets(secrets)
-            _save_settings(settings)
-            needs_cleanup = True
-
-    if LEGACY_STATE_PATH.exists():
-        needs_cleanup = True
-
-    if needs_cleanup:
-        _cleanup_legacy_artifacts()
 
 
 def _apply_runtime_overrides(
@@ -305,18 +253,6 @@ def secrets_status() -> str:
     return "empty"
 
 
-def purge_legacy_pta_credentials() -> None:
-    secrets = _load_secrets()
-    changed = False
-    for key in _LEGACY_PTA_SECRET_KEYS:
-        if key in secrets:
-            secrets.pop(key, None)
-            changed = True
-    if changed:
-        _save_secrets(secrets)
-        reload_runtime_config()
-
-
 def load_pta_session(default: Any = None) -> Any:
     _ensure_data_dir()
     if not secure_storage.is_supported():
@@ -358,5 +294,4 @@ def session_status() -> str:
     return "empty"
 
 
-_migrate_legacy_repo_data()
 reload_runtime_config()
