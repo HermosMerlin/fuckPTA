@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import re
 import time
+from typing import Any, cast
 from urllib.parse import urlparse
 
-from playwright.sync_api import BrowserContext, ElementHandle, Page, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, ElementHandle, Page, Playwright, StorageState, sync_playwright
 
 import config
 from pta_diagnostics import DiagnosticRecorder
@@ -17,7 +18,6 @@ from pta_models import (
     BrowserLaunchPlan,
     PageLink,
     PageIdentity,
-    PageInspectionResult,
     ProblemContent,
     ProblemRow,
     ProblemSetPageSnapshot,
@@ -36,8 +36,8 @@ from pta_models import (
 
 class PTAClient:
     def __init__(self) -> None:
-        self.playwright = None
-        self.browser = None
+        self.playwright: Playwright | None = None
+        self.browser: Browser | None = None
         self.context: BrowserContext | None = None
         self.page: Page | None = None
         self.active_plan: BrowserLaunchPlan | None = None
@@ -82,8 +82,9 @@ class PTAClient:
     def goto(self, url: str, wait: int = 1500) -> None:
         if not url.startswith("http"):
             url = config.PTA_BASE_URL + url
-        self.page.goto(url, wait_until="domcontentloaded", timeout=20000)
-        self.page.wait_for_timeout(wait)
+        page = self._require_page()
+        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        page.wait_for_timeout(wait)
 
     def ensure_authenticated_session(self, force_manual_login: bool = False) -> bool:
         if not force_manual_login and self.restore_saved_session():
@@ -97,10 +98,11 @@ class PTAClient:
             return False
         if not isinstance(session_state, dict) or not session_state:
             return False
+        storage_state = cast(StorageState, cast(object, session_state))
 
         plans = self._build_restore_plans()
         for index, plan in enumerate(plans):
-            self._switch_browser(plan, storage_state=session_state)
+            self._switch_browser(plan, storage_state=storage_state)
             print(f"[*] 正在恢复本地 PTA 会话...（{plan.label}）")
             try:
                 report = self._evaluate_session(plan, "")
@@ -189,6 +191,8 @@ class PTAClient:
             if not outcome.success:
                 return outcome
             plan = self.manual_login_plan
+        if plan is None:
+            raise RuntimeError("Manual login plan was not initialized.")
 
         if not self._has_live_page():
             try:
@@ -239,7 +243,7 @@ class PTAClient:
         self.diagnostics.write_json("auth_debug.json", report)
 
         if report.session_ok:
-            session_state = self.context.storage_state()
+            session_state = self._require_context().storage_state()
             config.save_pta_session(session_state)
             self._attempt_background_handoff(session_state, plan)
             self.manual_login_plan = None
@@ -341,26 +345,6 @@ class PTAClient:
         )
         return sorted(problem_sets, key=lambda item: (-item.score, item.order, item.name))
 
-    def inspect_problem_set_page(self, path: str = "/problem-sets/active") -> PageInspectionResult:
-        target_url = path if path.startswith("http") else f"{config.PTA_BASE_URL}{path}"
-        snapshot = self.capture_problem_set_page(target_url, wait=2500)
-        identity = self._capture_identity(target_url)
-        candidates = self.parser.parse_problem_set_candidates(snapshot)
-        result = PageInspectionResult(
-            target_url=target_url,
-            final_url=identity.final_url,
-            title=identity.title,
-            identity=identity,
-            problem_set_candidates=candidates,
-            all_links=[{"text": link.text, "href": link.href} for link in snapshot.links],
-            html_path=snapshot.html_path,
-            text_path=snapshot.text_path,
-            screenshot_path=snapshot.screenshot_path,
-            json_path=snapshot.json_path,
-        )
-        self.diagnostics.write_json_path(snapshot.json_path, result)
-        return result
-
     def capture_problem_set_page(self, path: str = "/problem-sets/active", wait: int = 2500) -> ProblemSetPageSnapshot:
         target_url = path if path.startswith("http") else f"{config.PTA_BASE_URL}{path}"
         self.goto(target_url, wait=wait)
@@ -372,24 +356,27 @@ class PTAClient:
         )
 
     def capture_problem_type_page(self) -> ProblemTypePageSnapshot:
-        slug = self._slugify_path(urlparse(self.page.url).path or "problem_type")
+        page = self._require_page()
+        slug = self._slugify_path(urlparse(page.url).path or "problem_type")
         return self._capture_current_snapshot(
             ProblemTypePageSnapshot,
-            target_url=self.page.url,
+            target_url=page.url,
             slug=f"{slug}_types",
         )
 
     def capture_problem_table_page(self, set_id: str = "") -> ProblemTableSnapshot:
-        slug_source = set_id or urlparse(self.page.url).path or "problem_table"
+        page = self._require_page()
+        slug_source = set_id or urlparse(page.url).path or "problem_table"
         slug = self._slugify_path(slug_source)
         return self._capture_current_snapshot(
             ProblemTableSnapshot,
-            target_url=self.page.url,
+            target_url=page.url,
             slug=f"{slug}_table",
         )
 
     def capture_problem_statement_page(self, url: str = "") -> ProblemStatementSnapshot:
-        target_url = url or self.page.url
+        page = self._require_page()
+        target_url = url or page.url
         slug_source = urlparse(target_url).path or "problem"
         slug = self._slugify_path(slug_source)
         return self._capture_current_snapshot(
@@ -399,49 +386,16 @@ class PTAClient:
         )
 
     def capture_submission_result_snapshot(self) -> SubmissionResultSnapshot:
-        slug = self._slugify_path(urlparse(self.page.url).path or "submission_result")
+        page = self._require_page()
+        slug = self._slugify_path(urlparse(page.url).path or "submission_result")
         snapshot = self._capture_current_snapshot(
             SubmissionResultSnapshot,
-            target_url=self.page.url,
+            target_url=page.url,
             slug=f"{slug}_result",
         )
         snapshot.result_regions = self.parser.extract_submission_result_regions(snapshot)
         self.diagnostics.write_json_path(snapshot.json_path, self._snapshot_summary(snapshot))
         return snapshot
-
-    def collect_page_samples(self, set_id: str = "", problem_url: str = "") -> dict[str, list[str]]:
-        samples: dict[str, list[str]] = {
-            "problem_sets": [],
-            "problem_types": [],
-            "problem_tables": [],
-            "problem_statements": [],
-            "submission_results": [],
-        }
-        for source_url in (
-            f"{config.PTA_BASE_URL}/problem-sets/active",
-            f"{config.PTA_BASE_URL}/problem-sets/dashboard",
-            f"{config.PTA_BASE_URL}/course-class",
-        ):
-            snapshot = self.capture_problem_set_page(source_url, wait=2000)
-            samples["problem_sets"].append(snapshot.json_path)
-
-        if set_id:
-            self.enter_problem_set_answering(set_id)
-            type_snapshot = self.capture_problem_type_page()
-            samples["problem_types"].append(type_snapshot.json_path)
-            self.goto_preferred_problem_type()
-            table_snapshot = self.capture_problem_table_page(set_id)
-            samples["problem_tables"].append(table_snapshot.json_path)
-
-        if problem_url:
-            self.open_problem_url(problem_url)
-            statement_snapshot = self.capture_problem_statement_page(problem_url)
-            samples["problem_statements"].append(statement_snapshot.json_path)
-            result_snapshot = self.capture_submission_result_snapshot()
-            if result_snapshot.result_regions:
-                samples["submission_results"].append(result_snapshot.json_path)
-
-        return samples
 
     def enter_problem_set(self, set_id: str) -> None:
         self.goto(f"{config.PTA_BASE_URL}/problem-sets/{set_id}", wait=1500)
@@ -449,17 +403,17 @@ class PTAClient:
 
     def enter_problem_set_answering(self, set_id: str) -> None:
         self.enter_problem_set(set_id)
-        start_button = (
-            self.page.query_selector("button.pc-button.px-4.h-8.cursor-pointer")
-            or self.page.query_selector("button[type='button']")
-        )
+        page = self.page
+        if page is None:
+            return
+        start_button = self._find_answer_entry_control()
         if not start_button:
             return
         try:
             start_button.click()
         except Exception:
-            self.page.evaluate("(button) => button.click()", start_button)
-        self.page.wait_for_timeout(2000)
+            page.evaluate("(button) => button.click()", start_button)
+        page.wait_for_timeout(2000)
 
     def current_browser_mode(self) -> str:
         return self.active_plan.label if self.active_plan else "disconnected"
@@ -467,17 +421,90 @@ class PTAClient:
     def has_authenticated_session(self) -> bool:
         return bool(self.last_auth_report and self.last_auth_report.session_ok)
 
+    def _require_page(self) -> Page:
+        if self.page is None:
+            raise RuntimeError("PTA browser page is not available.")
+        return self.page
+
+    def _require_context(self) -> BrowserContext:
+        if self.context is None:
+            raise RuntimeError("PTA browser context is not available.")
+        return self.context
+
+    def _require_playwright(self) -> Playwright:
+        if self.playwright is None:
+            self.playwright = sync_playwright().start()
+        return self.playwright
+
     def open_problem_url(self, url: str) -> None:
         self.goto(url, wait=1200)
+        page = self._require_page()
         try:
-            self.page.wait_for_selector(".render-markdown, .markdown-body, article, .problem-desc", timeout=5000)
+            page.wait_for_selector(".render-markdown, .markdown-body, article, .problem-desc", timeout=5000)
         except Exception:
-            self.page.wait_for_timeout(1200)
+            page.wait_for_timeout(1200)
 
     def list_problems_for_set(self, set_id: str) -> list[ProblemRow]:
-        self.enter_problem_set(set_id)
+        self.enter_problem_set_answering(set_id)
         self.goto_preferred_problem_type()
         return self.list_problems_in_table(set_id)
+
+    def _find_answer_entry_control(self) -> ElementHandle | None:
+        page = self.page
+        if page is None:
+            return None
+        for control in page.query_selector_all("button, a[role='button'], [role='button']"):
+            if self._is_visible_answer_entry_control(control):
+                return control
+        return None
+
+    @staticmethod
+    def _is_visible_answer_entry_control(control: ElementHandle) -> bool:
+        try:
+            if not control.is_visible():
+                return False
+        except Exception:
+            return False
+        try:
+            if hasattr(control, "is_enabled") and not control.is_enabled():
+                return False
+        except Exception:
+            return False
+        texts: list[str] = []
+        for getter_name in ("inner_text", "text_content"):
+            getter = getattr(control, getter_name, None)
+            if callable(getter):
+                try:
+                    texts.append(str(getter() or ""))
+                except Exception:
+                    pass
+        for attr_name in ("aria-label", "title"):
+            try:
+                texts.append(str(control.get_attribute(attr_name) or ""))
+            except Exception:
+                pass
+        label = " ".join(" ".join(text.split()) for text in texts).strip()
+        return PTAClient._looks_like_answer_entry_label(label)
+
+    @staticmethod
+    def _looks_like_answer_entry_label(label: str) -> bool:
+        normalized = " ".join(str(label or "").split()).casefold()
+        if not normalized:
+            return False
+        allowed_labels = {
+            "开始答题",
+            "开始作答",
+            "继续答题",
+            "继续作答",
+            "进入答题",
+            "start",
+            "start answering",
+            "continue",
+            "continue answering",
+            "resume",
+            "resume answering",
+        }
+        return normalized in allowed_labels or any(text in normalized for text in ("开始答题", "开始作答", "继续答题", "继续作答"))
 
     def list_problem_types(self) -> list[ProblemTypeOption]:
         snapshot = self.capture_problem_type_page()
@@ -500,17 +527,19 @@ class PTAClient:
             self.goto_problem_type(target.url)
 
     def list_problems_in_table(self, set_id: str = "") -> list[ProblemRow]:
+        page = self._require_page()
         try:
-            self.page.wait_for_selector("table.DataTable_PaQds", timeout=5000)
+            page.wait_for_selector("table.DataTable_PaQds", timeout=5000)
         except Exception:
             pass
         snapshot = self.capture_problem_table_page(set_id)
         return self.parser.parse_problem_rows(snapshot)
 
     def click_problem_row(self, row_index: int) -> None:
-        rows = self.page.query_selector_all("table.DataTable_PaQds tbody tr")
+        page = self._require_page()
+        rows = page.query_selector_all("table.DataTable_PaQds tbody tr")
         if not rows:
-            rows = self.page.query_selector_all("table tbody tr")
+            rows = page.query_selector_all("table tbody tr")
 
         if row_index >= len(rows):
             raise IndexError(f"行索引 {row_index} 超出范围（共 {len(rows)} 行）。")
@@ -523,18 +552,19 @@ class PTAClient:
             row.click()
 
         try:
-            self.page.wait_for_selector(".render-markdown, .markdown-body, article, .problem-desc", timeout=5000)
+            page.wait_for_selector(".render-markdown, .markdown-body, article, .problem-desc", timeout=5000)
         except Exception:
-            self.page.wait_for_timeout(1500)
+            page.wait_for_timeout(1500)
 
         print("[*] 题目已打开。")
 
     def get_problem_content(self) -> ProblemContent:
-        snapshot = self.capture_problem_statement_page(self.page.url)
+        snapshot = self.capture_problem_statement_page(self._require_page().url)
         return self.parser.parse_problem_content(snapshot)
 
     def find_code_editor_and_fill(self, code: str) -> bool:
-        for editor in self.page.query_selector_all(".cm-editor"):
+        page = self._require_page()
+        for editor in page.query_selector_all(".cm-editor"):
             if editor.query_selector(".cm-content[contenteditable='false']"):
                 continue
             content = editor.query_selector(".cm-content")
@@ -542,25 +572,25 @@ class PTAClient:
                 continue
             content.click()
             time.sleep(0.2)
-            self.page.keyboard.press("Control+a")
+            page.keyboard.press("Control+a")
             time.sleep(0.1)
             try:
-                self.page.evaluate("text => navigator.clipboard.writeText(text)", code)
-                self.page.keyboard.press("Control+v")
+                page.evaluate("text => navigator.clipboard.writeText(text)", code)
+                page.keyboard.press("Control+v")
             except Exception:
-                self.page.keyboard.insertText(code)
+                page.keyboard.insert_text(code)
             time.sleep(0.3)
             print("[*] 已将代码填入 CodeMirror 编辑器。")
             return True
 
-        textarea = self.page.query_selector("textarea.inputarea")
+        textarea = page.query_selector("textarea.inputarea")
         if textarea:
             textarea.click()
             textarea.fill(code)
             print("[*] 已将代码填入 Monaco 文本框。")
             return True
 
-        for textarea in self.page.query_selector_all("textarea"):
+        for textarea in page.query_selector_all("textarea"):
             if textarea.is_visible():
                 textarea.click()
                 textarea.fill(code)
@@ -570,8 +600,9 @@ class PTAClient:
         return False
 
     def find_and_click_submit(self) -> bool:
+        page = self._require_page()
         for selector in self._submit_button_selectors():
-            button = self.page.query_selector(selector)
+            button = page.query_selector(selector)
             if button and button.is_enabled():
                 button.click()
                 print("[*] 已点击提交。")
@@ -639,9 +670,8 @@ class PTAClient:
     def _prefer_hidden_runtime() -> bool:
         return bool(config.BROWSER_HEADLESS or config.BROWSER_HIDE_AFTER_LOGIN)
 
-    def _switch_browser(self, plan: BrowserLaunchPlan, storage_state: dict | None = None) -> None:
-        if self.playwright is None:
-            self.playwright = sync_playwright().start()
+    def _switch_browser(self, plan: BrowserLaunchPlan, storage_state: StorageState | None = None) -> None:
+        playwright = self._require_playwright()
 
         if self.page:
             try:
@@ -659,14 +689,17 @@ class PTAClient:
             except Exception:
                 pass
 
-        launch_kwargs = {"headless": plan.headless}
         if plan.channel:
-            launch_kwargs["channel"] = plan.channel
-        self.browser = self.playwright.chromium.launch(**launch_kwargs)
-        context_kwargs = {"permissions": ["clipboard-read", "clipboard-write"]}
+            self.browser = playwright.chromium.launch(headless=plan.headless, channel=plan.channel)
+        else:
+            self.browser = playwright.chromium.launch(headless=plan.headless)
         if storage_state:
-            context_kwargs["storage_state"] = storage_state
-        self.context = self.browser.new_context(**context_kwargs)
+            self.context = self.browser.new_context(
+                permissions=["clipboard-read", "clipboard-write"],
+                storage_state=storage_state,
+            )
+        else:
+            self.context = self.browser.new_context(permissions=["clipboard-read", "clipboard-write"])
         self.page = self.context.new_page()
         self.active_plan = plan
 
@@ -696,7 +729,7 @@ class PTAClient:
         except Exception:
             return False
 
-    def _attempt_background_handoff(self, session_state: dict, visible_plan: BrowserLaunchPlan) -> bool:
+    def _attempt_background_handoff(self, session_state: StorageState, visible_plan: BrowserLaunchPlan) -> bool:
         hidden_plans = self._build_hidden_handoff_plans(visible_plan.channel)
         if not hidden_plans:
             return False
@@ -720,10 +753,11 @@ class PTAClient:
         return False
 
     def _evaluate_session(self, plan: BrowserLaunchPlan, login_error: str) -> AuthAttemptReport:
+        page = self._require_page()
         report = AuthAttemptReport(
             plan=plan,
             login_error_message=login_error,
-            login_page_url=self.page.url,
+            login_page_url=page.url,
         )
         report.dashboard_identity = self.inspect_identity(f"{config.PTA_BASE_URL}/problem-sets/dashboard", wait=1200)
         report.active_identity = self.inspect_identity(f"{config.PTA_BASE_URL}/problem-sets/active", wait=1800)
@@ -753,7 +787,8 @@ class PTAClient:
         return report
 
     def _capture_identity(self, target_url: str) -> PageIdentity:
-        markers = self.page.evaluate(
+        page = self._require_page()
+        markers = page.evaluate(
             """
             () => {
               const bodyText = document.body ? document.body.innerText || "" : "";
@@ -784,26 +819,31 @@ class PTAClient:
             }
             """
         )
+        if not isinstance(markers, dict):
+            markers = {}
         cookies = self.context.cookies([config.PTA_BASE_URL]) if self.context else []
         auth_cookie_names = sorted(
             {
-                cookie["name"]
+                str(cookie.get("name") or "")
                 for cookie in cookies
                 if "pintia.cn" in (cookie.get("domain") or "")
             }
         )
+        auth_cookie_names = [name for name in auth_cookie_names if name]
+        storage_keys = markers.get("storageKeys")
+        error_messages = markers.get("errorMessages")
         return PageIdentity(
             target_url=target_url,
-            final_url=self.page.url,
+            final_url=page.url,
             title=self._safe_page_title(),
-            login_form_present=bool(markers["loginFormPresent"]),
-            login_button_present=bool(markers["loginButtonPresent"]),
-            logout_entry_present=bool(markers["logoutEntryPresent"]),
-            guest_marker_present=bool(markers["guestMarkerPresent"]),
-            user_missing_error_present=bool(markers["userMissingErrorPresent"]),
+            login_form_present=bool(markers.get("loginFormPresent")),
+            login_button_present=bool(markers.get("loginButtonPresent")),
+            logout_entry_present=bool(markers.get("logoutEntryPresent")),
+            guest_marker_present=bool(markers.get("guestMarkerPresent")),
+            user_missing_error_present=bool(markers.get("userMissingErrorPresent")),
             auth_cookie_names=auth_cookie_names,
-            storage_keys=list(markers["storageKeys"]),
-            error_messages=list(markers["errorMessages"]),
+            storage_keys=[str(item) for item in storage_keys] if isinstance(storage_keys, list) else [],
+            error_messages=[str(item) for item in error_messages] if isinstance(error_messages, list) else [],
         )
 
     def _collect_problem_sets_from_current_page(self, source_url: str) -> list[ProblemSetCandidate]:
@@ -820,13 +860,14 @@ class PTAClient:
 
     def _safe_page_title(self) -> str:
         try:
-            return self.page.title()
+            return self._require_page().title()
         except Exception:
             return ""
 
     def _collect_page_links(self) -> list[PageLink]:
+        page = self._require_page()
         links: list[PageLink] = []
-        for item in self.page.query_selector_all("a[href], [data-href]"):
+        for item in page.query_selector_all("a[href], [data-href]"):
             href = self._normalize_site_url(
                 (item.get_attribute("href") or item.get_attribute("data-href") or "").strip()
             )
@@ -844,9 +885,10 @@ class PTAClient:
         slug: str,
         persist: bool = True,
     ):
+        page = self._require_page()
         captured_at = now_iso()
-        html = self.page.content()
-        body_text = self.page.inner_text("body")
+        html = page.content()
+        body_text = page.inner_text("body")
         links = self._collect_page_links()
         paths: dict[str, str] = {"html": "", "text": "", "json": "", "screenshot": ""}
         if persist:
@@ -854,7 +896,7 @@ class PTAClient:
             sample_paths = self.diagnostics.build_sample_paths(page_kind, slug, captured_at)
             self.diagnostics.write_text(sample_paths["html"], html)
             self.diagnostics.write_text(sample_paths["text"], body_text)
-            self.page.screenshot(path=str(sample_paths["screenshot"]), full_page=True)
+            page.screenshot(path=str(sample_paths["screenshot"]), full_page=True)
             paths = {
                 "html": str(sample_paths["html"]),
                 "text": str(sample_paths["text"]),
@@ -864,7 +906,7 @@ class PTAClient:
 
         snapshot = snapshot_type(
             target_url=target_url,
-            final_url=self.page.url,
+            final_url=page.url,
             title=self._safe_page_title(),
             captured_at=captured_at,
             html=html,
@@ -879,7 +921,7 @@ class PTAClient:
             self.diagnostics.write_json_path(snapshot.json_path, self._snapshot_summary(snapshot))
         return snapshot
 
-    def _snapshot_summary(self, snapshot) -> dict:
+    def _snapshot_summary(self, snapshot) -> dict[str, Any]:
         payload = dataclass_to_dict(snapshot)
         payload.pop("html", None)
         payload["body_preview"] = snapshot.body_text[:500]

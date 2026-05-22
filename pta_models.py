@@ -204,16 +204,3 @@ class ProblemSetScanRecord:
     intermediate_links: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
-
-@dataclass(slots=True)
-class PageInspectionResult:
-    target_url: str
-    final_url: str
-    title: str
-    identity: PageIdentity
-    problem_set_candidates: list[ProblemSetCandidate] = field(default_factory=list)
-    all_links: list[dict[str, str]] = field(default_factory=list)
-    html_path: str = ""
-    text_path: str = ""
-    screenshot_path: str = ""
-    json_path: str = ""

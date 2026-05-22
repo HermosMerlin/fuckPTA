@@ -40,9 +40,6 @@ class DiagnosticRecorder:
         target.write_text(content, encoding="utf-8")
         return target
 
-    def build_inspection_paths(self, slug: str) -> dict[str, Path]:
-        return self.build_sample_paths("inspection", slug)
-
     def build_sample_paths(
         self,
         page_kind: str,

@@ -121,17 +121,6 @@ class PtaService:
         except Exception as exc:
             raise PtaServiceError(f"加载题集 {set_id} 的题目失败：{exc}") from exc
 
-    def collect_page_samples(self, set_id: str = "", problem_url: str = "") -> dict[str, list[str]]:
-        try:
-            return self._run_on_worker(
-                lambda: self._ensure_authenticated_client().collect_page_samples(
-                    set_id=set_id,
-                    problem_url=problem_url,
-                )
-            )
-        except Exception as exc:
-            raise PtaServiceError(f"采集 PTA 页面样本失败：{exc}") from exc
-
     def workflow_client(self) -> Any:
         self._run_on_worker(self._ensure_authenticated_client)
         return _ThreadBoundClientProxy(self, self._ensure_client)
