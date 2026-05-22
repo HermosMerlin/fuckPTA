@@ -1,153 +1,80 @@
 # FuckPTA
 
-面向 Windows 的 PTA 辅助工具。当前版本默认使用 `Textual` 构建全屏 TUI，不再依赖 `print()+input()` 的字符拼接式界面。
+FuckPTA 是一个 Windows 上的 PTA 题集辅助工具。它会打开 PTA 浏览器会话，读取你选中的题集，用 DeepSeek API 生成 C/C++ 代码，并在执行界面里按队列处理题目。
 
-## 当前方向
+这个项目面向刚学编程的计算机专业新生：你不需要理解项目内部结构，只需要准备好 PTA 登录状态和 DeepSeek API Key，然后按界面提示操作。
 
-- 主交互是常驻式 TUI
-- 单题仍然是最小执行单位
-- 支持在题集层直接创建整套队列
-- 支持结构化任务、尝试历史、提交结果分类、失败后自动重试
-- PTA 只保存加密 session，不保存账号密码
-- `.local/` 持久化设置、任务、尝试、缓存和日志
+## 快速开始
 
-## 核心模块
+你有两种使用方式，任选一种即可。
 
-- `main.py`
-  主入口。保留 `setup / doctor / config / inspect-active / reset` 兼容命令，默认进入 TUI。
-- `tui.py`
-  `Textual` 界面层，负责布局、焦点、快捷键和详情面板。
-- `workflow.py`
-  任务状态机、队列推进、自动重试、失败重跑、版本 diff。
-- `ai_client.py`
-  OpenAI 兼容 AI 适配器，支持基于判题结果的修正重试。
-- `pta_client.py`
-  Playwright PTA 浏览器适配器。
-- `local_store.py`
-  `.local/` 数据持久化。
-- `app_models.py`
-  稳定任务模型：`TaskRun / TaskItem / AttemptRecord / SubmissionResult / UserPreferences / ProblemSetSummary / ProblemSummary`
-- `config.py`
-  项目内配置和路径管理。
+### 方式一：下载绿色版 exe
 
-## 开发运行
+适合不想配置 Python 的同学。
 
-推荐流程：
+1. 打开 GitHub Releases，下载 `FuckPTA-windows-portable-*.zip`。
+2. 解压到一个普通可写目录，例如 `D:\Apps\FuckPTA\`。
+3. 双击运行 `FuckPTA.exe`。
+4. 进入界面后，在右侧打开 API 设置，粘贴 DeepSeek API Key。
+5. 在右侧打开 PTA 登录。浏览器弹出后完成登录，不要手动关闭浏览器，先回到程序里确认登录状态。
+
+绿色版会把设置、加密凭据和运行日志保存在程序旁边的 `.local\` 目录中。
+
+### 方式二：自己 clone 并使用虚拟环境
+
+适合想看代码或自己改项目的同学。
+
+先在 GitHub 仓库页面点击 `Code`，复制 HTTPS 地址，再把下面命令里的 `<仓库地址>` 换成刚复制的地址。
 
 ```powershell
+git clone <仓库地址>
+cd FuckPTA
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
-python -m playwright install chromium
-python main.py setup
-python main.py
-```
-
-如果不想使用虚拟环境，也可以直接：
-
-```powershell
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 python -m playwright install chromium
 python main.py
 ```
 
-Windows 下也可以继续使用：
+如果你只是想自动创建环境，也可以在项目目录里运行：
 
 ```powershell
 run.bat
 ```
 
-## 兼容命令
+`run.bat` 会检查 Python、依赖和 Playwright 浏览器运行时，缺什么就按提示安装。
 
-- `python main.py`
-  启动 `Textual` TUI
-- `python main.py setup`
-  设置 AI 配置并可选刷新 PTA session
-- `python main.py config`
-  查看当前有效配置
-- `python main.py doctor`
-  检查依赖、配置状态和浏览器运行时
-- `python main.py inspect-active`
-  抓取 `/problem-sets/active` 诊断信息
-- `python main.py reset`
-  删除 `.local/`
+## 基本操作
 
-## TUI 操作
+- `↑ / ↓`：移动选择
+- `Enter`：在首页选中或取消题集；在右侧打开 API/PTA 设置
+- `→ / ←`：进入或离开右侧控制区
+- `R`：刷新题集
+- `Space`：首页开始执行选中的题集；执行界面开始/继续队列或提交当前版本
+- `X`：首页清空选择；执行界面请求暂停
+- `Esc`：关闭弹窗或返回首页
+- `Q`：退出
 
-当前界面分为三栏：
+## 自动打包
 
-- 左侧：导航
-- 中间：列表区
-- 右侧：详情区
+仓库已经配置 GitHub Actions：
 
-主要快捷键：
+- 推送到 `main` 会构建 Windows 绿色版，并更新 `main-latest` 预发布版本。
+- 推送 `v*` tag 会构建并发布正式版本。
 
-- `Tab / Shift+Tab`
-  当前主流程固定在中间列表操作
-- `↑ / ↓`
-  移动当前列表焦点
-- `Enter`
-  在首页选中/取消题单；在设置页打开当前入口或字段
-- `R`
-  刷新题集
-- `Space`
-  首页开始选中题单；执行页开始/继续队列，或提交等待确认的当前版本
-- `S`
-  执行页提交等待确认的当前版本
-- `X`
-  首页清空选择；执行页请求暂停队列
-- `P`
-  打开设置
-- `Esc`
-  返回首页或关闭当前提示
-- `Q`
-  退出
+相关文件：`.github/workflows/build-portable.yml`、`packaging/FuckPTA.spec`、`packaging/build_portable.ps1`。
 
-## 本地数据
+## 本地数据与安全
 
-默认写入项目目录下的 `.local/`：
+- API Key 和 PTA session 保存在 `.local\`，不会提交到仓库。
+- PTA 密码不会写入本地文件。
+- Windows 下使用 DPAPI 加密本地密钥和 PTA session。
+- 不要把自己的 `.local\`、截图、日志、真实 API Key 或 PTA session 发给别人。
 
-- `.local/settings.json`
-- `.local/secrets.json`
-- `.local/pta_session.json`
-- `.local/tasks/*.json`
-- `.local/attempts/<task-id>/*.json`
-- `.local/cache/problem_sets.json`
-- `.local/logs/app.log`
-
-## 自动发布绿色版
-
-仓库已配置 GitHub Actions 自动构建 Windows 绿色版：
-
-- 推送到 `main`
-  自动构建并更新 `main-latest` 预发布版本
-- 推送 `v*` tag
-  自动发布正式版本
-
-相关文件：
-
-- `.github/workflows/build-portable.yml`
-- `packaging/FuckPTA.spec`
-- `packaging/build_portable.ps1`
-
-你不需要本地手工打包；GitHub Actions 会在远程安装依赖、构建并上传绿色版 zip。
-
-## 最低验证
+## 开发验证
 
 ```powershell
-python -m py_compile main.py config.py ai_client.py pta_client.py secure_storage.py app_models.py local_store.py workflow.py tui.py pta_models.py pta_diagnostics.py
+python -m pytest
+python -m compileall -q main.py app domain infra tui usecases tests ai_client.py app_models.py config.py local_store.py pta_client.py pta_diagnostics.py pta_models.py pta_parsing.py secure_storage.py workflow.py
 ```
-
-建议再手动验证：
-
-- `setup` 能保存 AI 配置并触发 PTA 登录
-- `R` 能刷新题集
-- 在首页选择题单后按 `Space` 能进入执行页并准备队列
-- 执行页准备完成后按 `Space` 能开始队列
-- 单题失败后能基于判题结果自动生成下一版
-
-## 安全说明
-
-- 不要提交真实 API key 或 PTA session
-- PTA 密码不会写入本地文件
-- 机密仍然使用 Windows DPAPI 加密保存
