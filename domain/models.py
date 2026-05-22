@@ -15,16 +15,12 @@ class HealthBadgeState:
 
 @dataclass(slots=True)
 class SelectionSnapshot:
-    full_set_ids: list[str] = field(default_factory=list)
-    subset_problem_ids: dict[str, list[str]] = field(default_factory=dict)
+    set_ids: list[str] = field(default_factory=list)
 
     @property
-    def set_ids(self) -> list[str]:
+    def full_set_ids(self) -> list[str]:
         ordered: list[str] = []
-        for set_id in self.full_set_ids:
-            if set_id not in ordered:
-                ordered.append(set_id)
-        for set_id in self.subset_problem_ids:
+        for set_id in self.set_ids:
             if set_id not in ordered:
                 ordered.append(set_id)
         return ordered

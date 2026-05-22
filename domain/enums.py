@@ -17,19 +17,11 @@ class OnboardingStep:
 
 class ScreenMode:
     HOME = "home"
-    API_CONFIG = "api_config"
-    PTA_LOGIN = "pta_login"
-    PREFERENCES = "preferences"
-    SETS = "sets"
-    PROBLEMS = "problems"
-    REVIEW_SELECTION = "review_selection"
     QUEUE = "queue"
-    ATTEMPTS = "attempts"
     ONBOARDING = "onboarding"
 
 
 class FocusRegion:
-    LEFT = "left"
     CENTER = "center"
     RIGHT = "right"
     MODAL = "modal"
@@ -39,16 +31,12 @@ class FocusRegion:
 
 class RightPanelMode:
     SUMMARY = "summary"
-    TASK_LIST = "task_list"
 
 
 class ModalState:
     NONE = None
-    START_RUN_CONFIRM = "start_run"
-    TERMINATE_CONFIRM = "terminate"
     API_CONFIG_MODAL = "api_config"
-    PTA_LOGIN_CONFIRM_MODAL = "pta_login_confirm"
-    PREFERENCES_MODAL = "preferences"
+    PTA_LOGIN_MODAL = "pta_login"
     EXECUTION_LOCKED = "execution-locked"
     NOTICE = "notice"
 
@@ -62,13 +50,6 @@ class QueueLifecycle:
     PAUSED = "paused"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
-    FAILED = "failed"
-
-
-class ProblemSetLoadState:
-    UNREQUESTED = "unrequested"
-    LOADING = "loading"
-    READY = "ready"
     FAILED = "failed"
 
 
